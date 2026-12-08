@@ -47,9 +47,13 @@ class CustomUser(AbstractBaseUser, PermissionsMixin):
         ('top-manager', 'Top Manager'),        
         ('delivery-manager', 'Delivery Manager'),        
         ('engineer', 'Engineer'),
-        
+        ('maximo-manager', 'Maximo Manager'),
 
     ]
+
+    # Roles that see/act on everyone (admin + top management level).
+    FULL_ACCESS_ROLES = ('admin', 'maximo-manager', 'top-manager', 'delivery-manager',
+                         'project-manager', 'ceo')
 
     username = models.CharField(max_length=150, unique=True)
     role = models.CharField(max_length=20, choices=ROLE_CHOICES)
@@ -61,7 +65,11 @@ class CustomUser(AbstractBaseUser, PermissionsMixin):
     objects = CustomUserManager()
     date_joined = models.DateTimeField(auto_now_add=True)
     email = models.EmailField(null=True, blank=True)
-    
+    hide_from_tasks = models.BooleanField(
+        default=False,
+        help_text="Hide this person from task assignment pickers and task-count lists",
+    )
+
     USERNAME_FIELD = 'username'
     REQUIRED_FIELDS = ['role']
 
@@ -69,7 +77,7 @@ class CustomUser(AbstractBaseUser, PermissionsMixin):
         return self.username
 
     def save(self, *args, **kwargs):
-        if self.role in ['admin', 'project-manager', 'ceo', 'top-manager', 'delivery-manager', 'leader']:
+        if self.role in ['admin', 'maximo-manager', 'project-manager', 'ceo', 'top-manager', 'delivery-manager', 'leader']:
             self.is_staff = True
         return super().save(*args, **kwargs)
     
@@ -157,17 +165,19 @@ class Timesheet(models.Model):
 
 
 class TimesheetEntry(models.Model):
-    STATUS_CHOICES = [
-        ('Inprogress', 'In Progress'),
-        ('APPROVED', 'Approved'),
-        ('REJECTED', 'Rejected'),
-        ('COMPLETED', 'Completed'),
-        
-        ('DRAFT', 'Draft'),
-    ]
-
     task_type = models.CharField(max_length=20,
         choices=(("Delivery","Delivery"), ("Pre-Sale", "Pre-Sale"), ("study", "Study / Training")), default="Delivery")
+
+    title = models.CharField(max_length=200, blank=True, default='', help_text="Short title for this timesheet entry")
+
+    task = models.ForeignKey(
+        'Assignement',
+        on_delete=models.SET_NULL,
+        null=True, blank=True,
+        related_name='timesheet_entries',
+        verbose_name="Linked Task",
+        help_text="Optional: link this entry to one of your assigned tasks"
+    )
 
     user = models.ForeignKey(
         CustomUser, 
@@ -192,11 +202,6 @@ class TimesheetEntry(models.Model):
     )
     
     work_date = models.DateField() 
-    status = models.CharField(
-        max_length=10, 
-        choices=STATUS_CHOICES, 
-        default='Inprogress'
-    )
     time_sheet = models.ForeignKey(Timesheet, on_delete=models.CASCADE,
                                     null=True, related_name='tasks') 
     created_at = models.DateTimeField(auto_now_add=True)
@@ -227,20 +232,99 @@ class ProjectCost(models.Model):
     
 
 class Assignement(models.Model):
-    employee = models.ForeignKey(CustomUser, on_delete=models.CASCADE, related_name="my_assignements")
+    """A Task (formerly "Mission"): work assigned by a manager/leader/admin to an employee."""
+
+    STATUS_CHOICES = [
+        ('Assigned', 'Assigned'),
+        ('InProgress', 'In Progress'),
+        ('Completed', 'Completed'),
+        ('Reopened', 'Reopened'),
+        ('Closed', 'Closed'),
+        ('Pending', 'Pending'),      # legacy value kept for old rows
+        ('Cancelled', 'Cancelled'),
+    ]
+
+    employee = models.ForeignKey(CustomUser, on_delete=models.CASCADE, related_name="my_assignements",
+                                 verbose_name="Assigned To")
+    team = models.ForeignKey(Team, on_delete=models.SET_NULL, null=True, blank=True,
+                             related_name="tasks",
+                             help_text="Set when the task was sent to a whole team (it lands with the team leader)")
+    title = models.CharField(max_length=200, blank=True, default='', help_text="Short task title")
     body = models.TextField()
     priority = models.CharField(max_length=8)
     project = models.ForeignKey(Project, null=True, blank=True, on_delete=models.PROTECT)
-    status = models.CharField(max_length=30)
+    status = models.CharField(max_length=30, choices=STATUS_CHOICES, default='Assigned')
     is_task = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     created_by = models.ForeignKey(CustomUser, on_delete=models.CASCADE,
-                                   related_name="created_assignements")
+                                   related_name="created_assignements", verbose_name="Created By")
     deadline = models.DateTimeField()
+
+    # --- Task-sheet planning/tracking fields ---
+    start_plan_date = models.DateField(null=True, blank=True, verbose_name="Planned Start")
+    end_plan_date = models.DateField(null=True, blank=True, verbose_name="Planned Finish")
+    actual_start_date = models.DateField(null=True, blank=True, help_text="Set automatically when work starts (status -> In Progress)")
+    actual_end_date = models.DateField(null=True, blank=True, help_text="Set automatically when marked Completed")
+
+    closed_by = models.ForeignKey(CustomUser, on_delete=models.SET_NULL, null=True, blank=True,
+                                   related_name="closed_assignements",
+                                   help_text="Only the task's creator (or an admin) can close it")
+    closed_at = models.DateTimeField(null=True, blank=True)
+
+    OPEN_STATUSES = ('Assigned', 'InProgress', 'Reopened', 'Pending')
 
     class Meta:
         ordering = ['-deadline']
+
+    def __str__(self):
+        return self.title or f"Task #{self.pk}"
+
+    @property
+    def display_title(self):
+        return self.title or (self.body[:60] if self.body else f"Task #{self.pk}")
+
+
+class TaskActivity(models.Model):
+    """History log on a task: reopen feedback, reschedules, team routing."""
+
+    KIND_CHOICES = [
+        ('reopen', 'Reopened'),
+        ('reschedule', 'Rescheduled'),
+        ('routed', 'Routed to team leader'),
+        ('comment', 'Comment'),
+    ]
+
+    task = models.ForeignKey(Assignement, on_delete=models.CASCADE, related_name="activities")
+    author = models.ForeignKey(CustomUser, on_delete=models.SET_NULL, null=True, related_name="task_activities")
+    kind = models.CharField(max_length=20, choices=KIND_CHOICES)
+    message = models.TextField(blank=True, default='')
+    old_value = models.CharField(max_length=100, blank=True, default='')
+    new_value = models.CharField(max_length=100, blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        verbose_name_plural = "Task Activities"
+
+
+class Notification(models.Model):
+    """In-app notification (web bell + mobile API)."""
+
+    recipient = models.ForeignKey(CustomUser, on_delete=models.CASCADE, related_name="notifications")
+    title = models.CharField(max_length=200)
+    message = models.TextField(blank=True, default='')
+    url = models.CharField(max_length=300, blank=True, default='')
+    task = models.ForeignKey(Assignement, on_delete=models.CASCADE, null=True, blank=True,
+                             related_name="notifications")
+    is_read = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"{self.recipient.username}: {self.title}"
 
 class KPICategory(models.Model):
     name = models.CharField(max_length=100, unique=True)  # e.g., 'Project/Services Based KPIs', 'Personal KPIs', 'Business Contribution KPIs'

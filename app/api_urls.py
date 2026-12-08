@@ -28,6 +28,12 @@ urlpatterns = [
     path("missions/<int:pk>/status/", api.mission_status, name="api_mission_status"),
     path("missions/<int:pk>/accept/", api.mission_accept, name="api_mission_accept"),
     path("missions/<int:pk>/remind/", api.mission_remind, name="api_mission_remind"),
+    path("missions/<int:pk>/reschedule/", api.mission_reschedule, name="api_mission_reschedule"),
+    path("missions/<int:pk>/reopen/", api.mission_reopen, name="api_mission_reopen"),
+    path("missions/people/", api.mission_people, name="api_mission_people"),
+    path("notifications/", api.notifications, name="api_notifications"),
+    path("notifications/<int:pk>/read/", api.notification_read, name="api_notification_read"),
+    path("notifications/read-all/", api.notifications_read_all, name="api_notifications_read_all"),
 
     # vacations
     path("vacations/", api.vacations, name="api_vacations"),

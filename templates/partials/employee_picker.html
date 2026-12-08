@@ -1,0 +1,179 @@
+{% comment %}
+Reusable centered employee picker (search + team groups + open-task counts).
+Requires window.PICKER_GROUPS (list of {key,title,members:[{id,name,username,role,open_tasks,team}]}).
+Usage: EmployeePicker.open({multiple: true, selected: [1,2], onDone: ids => {...}})
+{% endcomment %}
+<style>
+    .ep-backdrop {
+        position: fixed; inset: 0; background: rgba(15, 23, 42, .55);
+        backdrop-filter: blur(3px); z-index: 1085;
+        display: flex; align-items: center; justify-content: center;
+        opacity: 0; pointer-events: none; transition: opacity .22s ease;
+    }
+    .ep-backdrop.show { opacity: 1; pointer-events: auto; }
+    .ep-dialog {
+        width: min(560px, 94vw); max-height: 82vh; display: flex; flex-direction: column;
+        background: #fff; border-radius: 22px; overflow: hidden;
+        box-shadow: 0 30px 60px -15px rgba(0,0,0,.45);
+        transform: translateY(24px) scale(.94); opacity: 0;
+        transition: transform .32s cubic-bezier(.34,1.56,.64,1), opacity .22s ease;
+    }
+    .ep-backdrop.show .ep-dialog { transform: translateY(0) scale(1); opacity: 1; }
+    .ep-head { background: #0f172a; color: #fff; padding: 1.1rem 1.3rem; }
+    .ep-search { border-radius: 12px; border: 2px solid #334155; background: #1e293b; color: #fff; padding: .6rem .9rem .6rem 2.3rem; width: 100%; }
+    .ep-search:focus { outline: none; border-color: #3b82f6; }
+    .ep-search-wrap { position: relative; }
+    .ep-search-wrap i { position: absolute; left: .85rem; top: 50%; transform: translateY(-50%); color: #94a3b8; }
+    .ep-body { overflow-y: auto; padding: .6rem .9rem 1rem; }
+    .ep-group-title {
+        display: flex; justify-content: space-between; align-items: center;
+        font-size: .72rem; font-weight: 800; letter-spacing: .6px; text-transform: uppercase;
+        color: #64748b; padding: .7rem .35rem .35rem; cursor: pointer; user-select: none;
+    }
+    .ep-group-title .chev { transition: transform .2s ease; }
+    .ep-group.collapsed .chev { transform: rotate(-90deg); }
+    .ep-group.collapsed .ep-members { display: none; }
+    .ep-member {
+        display: flex; align-items: center; gap: .7rem; padding: .55rem .7rem; border-radius: 12px;
+        cursor: pointer; border: 2px solid transparent; transition: background .15s, border-color .15s;
+        animation: epIn .25s ease backwards;
+    }
+    @keyframes epIn { from { opacity: 0; transform: translateX(-6px); } to { opacity: 1; transform: none; } }
+    .ep-member:hover { background: #f1f5f9; }
+    .ep-member.selected { background: #eff6ff; border-color: #3b82f6; }
+    .ep-avatar { width: 34px; height: 34px; border-radius: 50%; background: #e0e7ff; color: #3730a3; display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: .8rem; flex-shrink: 0; }
+    .ep-member .ep-check { margin-left: auto; color: #3b82f6; visibility: hidden; }
+    .ep-member.selected .ep-check { visibility: visible; }
+    .ep-foot { border-top: 1px solid #e2e8f0; padding: .8rem 1rem; display: flex; justify-content: space-between; align-items: center; gap: .5rem; }
+</style>
+
+<div class="ep-backdrop" id="epBackdrop" aria-hidden="true">
+    <div class="ep-dialog" role="dialog" aria-modal="true" aria-labelledby="epTitle">
+        <div class="ep-head">
+            <div class="d-flex justify-content-between align-items-center mb-2">
+                <h5 class="mb-0 fw-bold" id="epTitle"><i class="fas fa-user-check me-2 text-info"></i>Choose employee</h5>
+                <button type="button" class="btn-close btn-close-white" id="epClose" aria-label="Close"></button>
+            </div>
+            <div class="ep-search-wrap">
+                <i class="fas fa-search"></i>
+                <input type="search" class="ep-search" id="epSearch" placeholder="Search by name or username..." autocomplete="off">
+            </div>
+        </div>
+        <div class="ep-body" id="epBody"></div>
+        <div class="ep-foot">
+            <span class="small text-muted" id="epCount">0 selected</span>
+            <div class="d-flex gap-2">
+                <button type="button" class="btn btn-light rounded-pill px-3" id="epClear">Clear</button>
+                <button type="button" class="btn btn-primary rounded-pill px-4" id="epDone">Done</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+window.EmployeePicker = (function () {
+    const backdrop = document.getElementById('epBackdrop');
+    const body = document.getElementById('epBody');
+    const search = document.getElementById('epSearch');
+    const countEl = document.getElementById('epCount');
+    let opts = {}, selected = new Set();
+
+    const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    const initials = n => n.split(/\s+/).filter(Boolean).slice(0, 2).map(p => p[0].toUpperCase()).join('');
+
+    function render() {
+        const q = search.value.trim().toLowerCase();
+        const groups = (window.PICKER_GROUPS || []).map(g => ({
+            ...g,
+            members: g.members.filter(m => !q || m.name.toLowerCase().includes(q) || m.username.toLowerCase().includes(q)),
+        })).filter(g => g.members.length);
+        if (!groups.length) {
+            body.innerHTML = '<div class="text-center text-muted py-5"><i class="fas fa-user-slash fa-2x mb-2 d-block"></i>No matching employees.</div>';
+            return updateCount();
+        }
+        body.innerHTML = groups.map(g => `
+            <div class="ep-group" data-key="${esc(g.key)}">
+                <div class="ep-group-title"><span><i class="fas fa-chevron-down chev me-2"></i>${esc(g.title)}</span><span>${g.members.length}</span></div>
+                <div class="ep-members">
+                    ${g.members.map((m, i) => `
+                    <div class="ep-member ${selected.has(m.id) ? 'selected' : ''}" data-id="${m.id}" style="animation-delay:${Math.min(i, 12) * 18}ms" tabindex="0">
+                        <div class="ep-avatar">${esc(initials(m.name))}</div>
+                        <div class="flex-grow-1">
+                            <div class="fw-semibold small">${esc(m.name)}</div>
+                            <div class="text-muted" style="font-size:.72rem;">@${esc(m.username)} · ${esc(m.role)}</div>
+                        </div>
+                        <span class="badge rounded-pill ${m.open_tasks > 0 ? 'bg-warning text-dark' : 'bg-success'}">${m.open_tasks} open</span>
+                        <i class="fas fa-check-circle ep-check"></i>
+                    </div>`).join('')}
+                </div>
+            </div>`).join('');
+        updateCount();
+    }
+
+    function updateCount() {
+        countEl.textContent = opts.multiple ? `${selected.size} selected` : (selected.size ? '1 selected' : 'Nothing selected');
+    }
+
+    function toggle(id) {
+        if (!opts.multiple) {
+            selected = new Set(selected.has(id) ? [] : [id]);
+        } else if (selected.has(id)) {
+            selected.delete(id);
+        } else {
+            selected.add(id);
+        }
+        render();
+        if (!opts.multiple && selected.size) finish();
+    }
+
+    function finish() {
+        const ids = [...selected];
+        close();
+        if (opts.onDone) opts.onDone(ids);
+    }
+
+    function open(o) {
+        opts = Object.assign({ multiple: true, selected: [] }, o || {});
+        selected = new Set((opts.selected || []).map(Number));
+        search.value = '';
+        document.getElementById('epTitle').innerHTML = `<i class="fas fa-user-check me-2 text-info"></i>${esc(opts.title || (opts.multiple ? 'Choose employees' : 'Choose employee'))}`;
+        render();
+        backdrop.classList.add('show');
+        backdrop.setAttribute('aria-hidden', 'false');
+        setTimeout(() => search.focus(), 120);
+    }
+
+    function close() {
+        backdrop.classList.remove('show');
+        backdrop.setAttribute('aria-hidden', 'true');
+    }
+
+    body.addEventListener('click', e => {
+        const t = e.target.closest('.ep-group-title');
+        if (t) { t.parentElement.classList.toggle('collapsed'); return; }
+        const m = e.target.closest('.ep-member');
+        if (m) toggle(Number(m.dataset.id));
+    });
+    body.addEventListener('keydown', e => {
+        const m = e.target.closest('.ep-member');
+        if (m && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); toggle(Number(m.dataset.id)); }
+    });
+    search.addEventListener('input', render);
+    search.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); finish(); } });
+    document.getElementById('epClose').addEventListener('click', close);
+    document.getElementById('epDone').addEventListener('click', finish);
+    document.getElementById('epClear').addEventListener('click', () => { selected.clear(); render(); });
+    backdrop.addEventListener('click', e => { if (e.target === backdrop) close(); });
+    document.addEventListener('keydown', e => { if (e.key === 'Escape' && backdrop.classList.contains('show')) close(); });
+
+    function nameOf(id) {
+        for (const g of (window.PICKER_GROUPS || [])) {
+            const m = g.members.find(x => x.id === Number(id));
+            if (m) return m.name;
+        }
+        return '#' + id;
+    }
+
+    return { open, close, nameOf };
+})();
+</script>

@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html>
+<body style="margin:0; padding:0; background:#f1f5f9; font-family: Arial, Helvetica, sans-serif;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="padding:24px 0;">
+    <tr><td align="center">
+        <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="background:#ffffff; border-radius:16px; overflow:hidden;">
+            <tr>
+                <td style="background:#7f1d1d; color:#ffffff; padding:24px 28px;">
+                    <div style="font-size:12px; letter-spacing:1px; text-transform:uppercase; opacity:.8;">Task Reopened</div>
+                    <div style="font-size:22px; font-weight:bold; margin-top:6px;">{{ task.display_title }}</div>
+                </td>
+            </tr>
+            <tr>
+                <td style="padding:24px 28px; color:#0f172a; font-size:14px; line-height:1.6;">
+                    <p style="margin-top:0;">Hello {{ task.employee.full_name }},</p>
+                    <p>{{ reviewer.full_name }} reviewed this task and reopened it with the following feedback:</p>
+                    <div style="background:#fef2f2; border-left:4px solid #ef4444; padding:14px 16px; border-radius:8px; white-space:pre-wrap;">{{ feedback }}</div>
+                    <table role="presentation" cellpadding="0" cellspacing="0" style="margin:18px 0; font-size:13px; color:#475569;">
+                        <tr><td style="padding:3px 14px 3px 0;"><strong>Project</strong></td><td>{{ task.project.name|default:"General" }}</td></tr>
+                        <tr><td style="padding:3px 14px 3px 0;"><strong>Planned Finish</strong></td><td>{{ task.end_plan_date|date:"Y-m-d"|default:"—" }}</td></tr>
+                    </table>
+                    <p style="text-align:center; margin:26px 0 8px;">
+                        <a href="{{ task_url }}" style="background:#0f172a; color:#ffffff; text-decoration:none; padding:12px 26px; border-radius:10px; font-weight:bold;">Open the task</a>
+                    </p>
+                </td>
+            </tr>
+            <tr><td style="background:#f8fafc; color:#94a3b8; font-size:11px; text-align:center; padding:14px;">Smart Systems Self-Service Portal</td></tr>
+        </table>
+    </td></tr>
+</table>
+</body>
+</html>

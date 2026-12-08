@@ -177,11 +177,6 @@ class _ActivityReportScreenState extends State<ActivityReportScreen> {
                                   value: '${asInt(raw['distinct_project_count'])}',
                                   icon: Icons.folder_rounded,
                                   tone: Tone.warning),
-                              StatTile(
-                                  label: 'Approved',
-                                  value: Fmt.percent(asDouble(raw['approved_percent'])),
-                                  icon: Icons.verified_rounded,
-                                  tone: Tone.success),
                             ],
                           ),
                           if (types.isNotEmpty)

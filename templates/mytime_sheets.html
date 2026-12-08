@@ -57,6 +57,7 @@
         <thead class="table-dark">
             <tr>
                 <th>Date</th>
+                <th>Title</th>
                 <th>Project</th>
                 <th>Times</th>
                 <th>Hours</th>
@@ -71,6 +72,12 @@
             {% for entry in page_obj.object_list %}
             <tr>
                 <td>{{ entry.work_date|date:"M d, Y" }}</td>
+                <td>
+                    <div class="fw-semibold">{{ entry.title|default:"—" }}</div>
+                    {% if entry.task %}
+                        <span class="badge bg-light text-dark border small"><i class="fas fa-link me-1"></i>{{ entry.task.title|default:"Linked task" }}</span>
+                    {% endif %}
+                </td>
                 <td>{{ entry.project.name }}</td>
                 <td><small class="text-muted">{{ entry.time_start }} - {{ entry.time_end }}</small></td>
                 <td class="fw-bold text-primary">{{ entry.hours }}h</td>
@@ -120,7 +127,7 @@
                 </td>
             </tr>
             {% empty %}
-            <tr><td colspan="9" class="text-center py-4">No tasks found.</td></tr>
+            <tr><td colspan="10" class="text-center py-4">No tasks found.</td></tr>
             {% endfor %}
         </tbody>
     </table>

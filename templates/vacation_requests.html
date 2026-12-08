@@ -66,7 +66,7 @@
         </div>
     </div>
 
-    {% if request.user.role in 'leader,delivery-manager,ceo' or request.user.is_superuser or request.user.is_staff %}
+    {% if request.user.role in 'leader,delivery-manager,ceo,maximo-manager' or request.user.is_superuser or request.user.is_staff %}
     <div class="row mb-4">
         <div class="col-md-4">
             <div class="card bg-white border-0 shadow-sm animate__animated animate__fadeInUp">
@@ -145,7 +145,7 @@
                                 </span>
                             </td>
                            <td class="text-end pe-4">
-    {% if request.user.role in 'leader,delivery-manager,ceo' or request.user.is_superuser or request.user.is_staff %}
+    {% if request.user.role in 'leader,delivery-manager,ceo,maximo-manager' or request.user.is_superuser or request.user.is_staff %}
         {# Only show the Review button if the status is pending #}
         {% if vac.status == 'pending' %}
             <button class="btn btn-sm btn-outline-primary rounded-pill review-btn px-3"

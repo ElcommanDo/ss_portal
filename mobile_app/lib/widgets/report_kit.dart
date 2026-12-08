@@ -2,7 +2,6 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:open_filex/open_filex.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 
 import '../core/format.dart';
@@ -22,7 +21,8 @@ Future<void> downloadAndOpenPdf(
   showSnack(context, 'Preparing PDF…');
   try {
     final bytes = await api.getBytes(path, query: query);
-    final dir = await getTemporaryDirectory();
+    // Directory.systemTemp is the app's private cache dir on Android (no path_provider/jni native build needed)
+    final dir = Directory.systemTemp;
     final safeName = fileName.replaceAll(RegExp(r'[^A-Za-z0-9_\-.]'), '_');
     final file = File('${dir.path}/$safeName');
     await file.writeAsBytes(bytes, flush: true);
@@ -140,7 +140,7 @@ class ReportSummary extends StatelessWidget {
 String pctText(double v) => Fmt.percent(v);
 
 /// Cached lookup lists (users, projects, teams). Shows a message and returns null on failure.
-Future<MetaData?> loadMeta(BuildContext context) async {
+Future<AppMeta?> loadMeta(BuildContext context) async {
   try {
     return await context.read<Session>().meta();
   } catch (e) {

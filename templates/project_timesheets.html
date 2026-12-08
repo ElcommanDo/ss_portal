@@ -49,19 +49,6 @@
                 </select>
             </div>
             
-            <!-- Filter by Status (Applies to individual entries within the Timesheet) -->
-            <div class="col-md-4 col-sm-6">
-                <label for="filter_status" class="form-label fw-bold">Entry Status</label>
-                <select class="form-select" id="filter_status" name="status">
-                    <option value="">All Entry Statuses</option>
-                    {# status_choices passed from the view #}
-                    {% for key, display in status_choices %}
-                        <option value="{{ key }}" {% if request.GET.status == key %}selected{% endif %}>
-                            {{ display }}
-                        </option>
-                    {% endfor %}
-                </select>
-            </div>
 
             <!-- Filter by Date Range (Start) -->
             <div class="col-md-4 col-sm-6">
@@ -96,7 +83,6 @@
                 <th>Employee</th>
                 <th>Total Hours (Daily Log)</th>
                 <th>Projects Involved (Daily Log)</th>
-                <th>Summary Status</th>
                 <th>Action</th>
             </tr>
         </thead>
@@ -140,18 +126,6 @@
                     </small>
                 </td>
                 
-                <td>
-                    {# summary_status is the calculated status from the view (REJECTED, PENDING, APPROVED, MIXED) #}
-                    {% if timesheet.summary_status == 'REJECTED' %}
-                        <span class="badge bg-danger"><i class="fas fa-times-circle me-1"></i> Rejected</span>
-                    {% elif timesheet.summary_status == 'PENDING' %}
-                        <span class="badge bg-warning text-dark"><i class="fas fa-hourglass-half me-1"></i> Pending Review</span>
-                    {% elif timesheet.summary_status == 'APPROVED' %}
-                        <span class="badge bg-success"><i class="fas fa-check-circle me-1"></i> Fully Approved</span>
-                    {% else %}
-                        <span class="badge bg-primary">Mixed/Other</span>
-                    {% endif %}
-                </td>
 
                 <td>
                     {# Link to the page showing all TimesheetEntry records for this daily Timesheet #}
@@ -162,7 +136,7 @@
             </tr>
             {% empty %}
             <tr>
-                <td colspan="7" class="text-center text-muted py-4">No daily timesheet logs found that include entries for this project.</td>
+                <td colspan="6" class="text-center text-muted py-4">No daily timesheet logs found that include entries for this project.</td>
             </tr>
             {% endfor %}
         </tbody>

@@ -1,0 +1,82 @@
+{# Reschedule + Reopen modals shared by the task list and the task page. #}
+<div class="modal fade" id="rescheduleModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content animate__animated animate__zoomIn" style="border-radius: 24px; overflow: hidden;">
+            <div class="text-center text-white p-4 position-relative" style="background:#0f172a;">
+                <button type="button" class="btn-close btn-close-white position-absolute" style="top:1rem; right:1rem;" data-bs-dismiss="modal" aria-label="Close"></button>
+                <i class="fas fa-calendar-days fa-2x text-info mb-2"></i>
+                <h4 class="fw-bold mb-0">Reschedule Task</h4>
+                <p class="small text-info opacity-75 mb-0" id="rsSubtitle"></p>
+            </div>
+            <form method="post" id="rescheduleForm">
+                {% csrf_token %}
+                <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                <div class="p-4">
+                    <div class="row g-3">
+                        <div class="col-6">
+                            <label for="rsStart" class="form-label small fw-bold text-uppercase text-muted">Planned Start</label>
+                            <input type="date" class="form-control" id="rsStart" name="start_plan_date">
+                        </div>
+                        <div class="col-6">
+                            <label for="rsEnd" class="form-label small fw-bold text-uppercase text-muted">Planned Finish</label>
+                            <input type="date" class="form-control" id="rsEnd" name="end_plan_date" required>
+                        </div>
+                        <div class="col-12">
+                            <label for="rsReason" class="form-label small fw-bold text-uppercase text-muted">Reason (optional)</label>
+                            <textarea class="form-control" id="rsReason" name="reason" rows="2" placeholder="Why is the date changing?"></textarea>
+                        </div>
+                    </div>
+                </div>
+                <div class="px-4 pb-4">
+                    <button type="submit" class="btn btn-primary w-100 rounded-4 p-3 fw-bold">SAVE NEW DATES</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+<div class="modal fade" id="reopenModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content animate__animated animate__zoomIn" style="border-radius: 24px; overflow: hidden;">
+            <div class="text-center text-white p-4 position-relative" style="background:#7f1d1d;">
+                <button type="button" class="btn-close btn-close-white position-absolute" style="top:1rem; right:1rem;" data-bs-dismiss="modal" aria-label="Close"></button>
+                <i class="fas fa-rotate-left fa-2x mb-2" style="color:#fecaca;"></i>
+                <h4 class="fw-bold mb-0">Reopen Task</h4>
+                <p class="small opacity-75 mb-0" id="roSubtitle"></p>
+            </div>
+            <form method="post" id="reopenForm">
+                {% csrf_token %}
+                <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                <div class="p-4">
+                    <label for="roFeedback" class="form-label small fw-bold text-uppercase text-muted">Feedback for the engineer</label>
+                    <textarea class="form-control" id="roFeedback" name="feedback" rows="4" required placeholder="Describe what is wrong and what needs to be fixed..."></textarea>
+                    <label for="roEnd" class="form-label small fw-bold text-uppercase text-muted mt-3">New planned finish (optional)</label>
+                    <input type="date" class="form-control" id="roEnd" name="end_plan_date">
+                    <div class="form-text">The engineer gets an e-mail and an in-app notification with your feedback.</div>
+                </div>
+                <div class="px-4 pb-4">
+                    <button type="submit" class="btn btn-danger w-100 rounded-4 p-3 fw-bold">REOPEN &amp; SEND FEEDBACK</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+<script>
+    function openRescheduleModal(taskId, title, start, end) {
+        document.getElementById('rescheduleForm').action = `/tasks/${taskId}/reschedule/`;
+        document.getElementById('rsSubtitle').innerText = title;
+        document.getElementById('rsStart').value = start || '';
+        document.getElementById('rsEnd').value = end || '';
+        document.getElementById('rsReason').value = '';
+        bootstrap.Modal.getOrCreateInstance(document.getElementById('rescheduleModal')).show();
+    }
+    function openReopenModal(taskId, title, employee) {
+        document.getElementById('reopenForm').action = `/tasks/${taskId}/reopen/`;
+        document.getElementById('roSubtitle').innerText = `${title} — ${employee}`;
+        document.getElementById('roFeedback').value = '';
+        document.getElementById('roEnd').value = '';
+        bootstrap.Modal.getOrCreateInstance(document.getElementById('reopenModal')).show();
+        setTimeout(() => document.getElementById('roFeedback').focus(), 300);
+    }
+</script>

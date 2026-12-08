@@ -1,6 +1,7 @@
 
 from django.urls import path
 from . import views
+from . import task_views
 urlpatterns = [
     path('', views.login_request, name='login'),
     path('logout/', views.logout_request, name='logout'),
@@ -47,7 +48,16 @@ urlpatterns = [
     path('export_man_days_pdf', views.export_man_days_pdf, name='export_man_days_pdf'),
     path('assignement-create/', views.assignement_create, name="assign_task"),
     path('company-profile/', views.company_profile, name="company_profile"),
-    path('missions-list/', views.missions_list, name="missions_list"),
+    path('missions-list/', task_views.missions_list, name="missions_list"),
+    path('tasks/sheet/new/', task_views.task_sheet_create, name="task_sheet_create"),
+    path('tasks/<int:task_id>/', task_views.task_detail, name="task_detail"),
+    path('tasks/<int:task_id>/reschedule/', task_views.task_reschedule, name="task_reschedule"),
+    path('tasks/<int:task_id>/reopen/', task_views.task_reopen, name="task_reopen"),
+    path('tasks/<int:task_id>/close/', task_views.task_close, name="task_close"),
+    path('tasks/<int:task_id>/transfer/', task_views.task_transfer, name="task_transfer"),
+    path('tasks/<int:task_id>/timesheets/', task_views.task_timesheets, name="task_timesheets"),
+    path('notifications/<int:pk>/open/', task_views.notification_open, name="notification_open"),
+    path('notifications/read-all/', task_views.notifications_read_all, name="notifications_read_all"),
     path('missions/reminder/<int:task_id>/', views.send_mission_reminder, name='send_mission_reminder'),
     path('kpi/templates/', views.KPITemplateListView.as_view(), name='kpi_template_list'),
     path('kpi/templates/create/', views.KPITemplateCreateView.as_view(), name='kpi_template_create'),
@@ -64,7 +74,7 @@ urlpatterns = [
     path('missions/accept/<int:pk>/', views.accept_mission, name='accept_mission'),
     path('employee/<int:employee_id>/pdf/<int:year>/<int:quarter_month>/', 
      views.export_kpi_pdf, name='export_kpi_pdf'),
-    path('missions/update/<int:mission_id>/', views.mission_update,name="mission_update" ),
+    path('missions/update/<int:mission_id>/', task_views.mission_update, name="mission_update"),
     path('employee-profile/', views.employee_profile, name='employee_profile'),
     path('employee-profile/<int:employee_id>/', views.employee_profile, name='employee_profile_preview'),
     path('vacation-requests/', views.vacation_requests, name='vacation_requests'),

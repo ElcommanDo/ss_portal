@@ -215,7 +215,7 @@ class ValueLabel {
   factory ValueLabel.fromJson(Map<String, dynamic> j) => ValueLabel(asString(j['value']), asString(j['label']));
 }
 
-class MetaData {
+class AppMeta {
   final List<ValueLabel> taskTypes;
   final List<IdName> entryProjects;
   final List<UserBrief> users;
@@ -224,7 +224,7 @@ class MetaData {
   final List<UserBrief> assignableEmployees;
   final DateTime today;
 
-  MetaData({
+  AppMeta({
     required this.taskTypes,
     required this.entryProjects,
     required this.users,
@@ -234,7 +234,7 @@ class MetaData {
     required this.today,
   });
 
-  factory MetaData.fromJson(Map<String, dynamic> j) => MetaData(
+  factory AppMeta.fromJson(Map<String, dynamic> j) => AppMeta(
         taskTypes: asList(j['task_types']).map((e) => ValueLabel.fromJson(asMap(e))).toList(),
         entryProjects: asList(j['entry_projects']).map((e) => IdName.fromJson(asMap(e))).toList(),
         users: asList(j['users']).map((e) => UserBrief.fromJson(asMap(e))).toList(),
@@ -254,8 +254,6 @@ class TimesheetEntry {
   final String description;
   final double hours;
   final DateTime? workDate;
-  final String status;
-  final String statusLabel;
   final bool isScheduled;
   final String? timeStart;
   final String? timeEnd;
@@ -271,8 +269,6 @@ class TimesheetEntry {
     required this.description,
     required this.hours,
     this.workDate,
-    required this.status,
-    required this.statusLabel,
     required this.isScheduled,
     this.timeStart,
     this.timeEnd,
@@ -289,8 +285,6 @@ class TimesheetEntry {
         description: asString(j['task_description']),
         hours: asDouble(j['hours']),
         workDate: asDate(j['work_date']),
-        status: asString(j['status']),
-        statusLabel: asString(j['status_label'], asString(j['status'])),
         isScheduled: asBool(j['is_scheduled']),
         timeStart: j['time_start']?.toString(),
         timeEnd: j['time_end']?.toString(),
@@ -304,7 +298,6 @@ class DaySheet {
   final DateTime? date;
   final double totalHours;
   final int tasksCount;
-  final String summaryStatus;
   final UserBrief? user;
   final double abroadHours;
   final List<String> projects;
@@ -314,7 +307,6 @@ class DaySheet {
     this.date,
     required this.totalHours,
     required this.tasksCount,
-    required this.summaryStatus,
     this.user,
     this.abroadHours = 0,
     this.projects = const [],
@@ -325,7 +317,6 @@ class DaySheet {
         date: asDate(j['date']),
         totalHours: asDouble(j['total_hours']),
         tasksCount: asInt(j['tasks_count']),
-        summaryStatus: asString(j['summary_status']),
         user: j['user'] == null ? null : UserBrief.fromJson(asMap(j['user'])),
         abroadHours: asDouble(j['onsite_abroad_hours']),
         projects: asList(j['projects']).map((e) => e.toString()).toList(),

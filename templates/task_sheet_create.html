@@ -1,0 +1,269 @@
+{% extends "base.html" %}
+{% load static %}
+
+{% block title %}New Task Sheet{% endblock %}
+
+{% block content %}
+<style>
+    :root { --ts-dark: #0f172a; --ts-accent: #3b82f6; }
+    .ts-card { border-radius: 20px; border: none; }
+    #sheetTable th { font-size: .72rem; text-transform: uppercase; letter-spacing: .5px; color: #64748b; background: #f8fafc; white-space: nowrap; }
+    #sheetTable td { vertical-align: top; }
+    .task-row { animation: tsIn .25s ease backwards; }
+    @keyframes tsIn { from { opacity: 0; transform: translateY(8px);} to { opacity: 1; transform: translateY(0);} }
+    .pick-btn { border: 2px dashed #cbd5e1; border-radius: 10px; background: #f8fafc; padding: .35rem .6rem; width: 100%; text-align: left; font-size: .82rem; color: #475569; min-height: 34px; transition: all .15s; }
+    .pick-btn:hover { border-color: var(--ts-accent); background: #eff6ff; }
+    .pick-btn.has-value { border-style: solid; border-color: #93c5fd; background: #eff6ff; color: #1e3a8a; font-weight: 600; }
+
+    .snap-group { border: 1px solid #e2e8f0; border-radius: 16px; margin-bottom: .75rem; overflow: hidden; }
+    .snap-head { display: flex; justify-content: space-between; align-items: center; padding: .7rem 1rem; background: #f8fafc; cursor: pointer; user-select: none; }
+    .snap-head .chev { transition: transform .25s ease; }
+    .snap-head.collapsed .chev { transform: rotate(-90deg); }
+    .snap-member { padding: .65rem 1rem; border-top: 1px solid #f1f5f9; }
+    .open-task-chip { display: inline-flex; align-items: center; gap: .4rem; background: #f1f5f9; border-radius: 10px; padding: .3rem .55rem; margin: .2rem; font-size: .78rem; }
+    .open-task-chip input[type="date"] { border: 1px solid #e2e8f0; border-radius: 6px; font-size: .74rem; padding: 1px 4px; }
+</style>
+
+<div class="pt-4">
+    {% if messages %}
+    <div class="mb-4">
+        {% for message in messages %}
+        <div class="alert alert-{{ message.tags }} alert-dismissible fade show shadow-sm" role="alert">
+            {{ message }}
+            <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+        </div>
+        {% endfor %}
+    </div>
+    {% endif %}
+
+    <div class="d-flex justify-content-between align-items-center mb-4 flex-wrap gap-2">
+        <div>
+            <h1 class="h2 fw-bold mb-1"><i class="fas fa-table me-2 text-primary"></i>New Task Sheet</h1>
+            <p class="text-muted mb-0">Lay out several tasks at once. Pick people, or just a team — the team leader receives it and distributes.</p>
+        </div>
+        <a href="{% url 'missions_list' %}" class="btn btn-outline-secondary rounded-pill px-4">
+            <i class="fas fa-arrow-left me-2"></i>Back to Tasks
+        </a>
+    </div>
+
+    <!-- The sheet -->
+    <form id="sheetForm" method="post">
+        {% csrf_token %}
+        <input type="hidden" name="payload" id="payloadField">
+
+        <div class="card ts-card shadow-sm mb-4">
+            <div class="card-header bg-white py-3 border-0 d-flex justify-content-between align-items-center">
+                <h5 class="mb-0 fw-bold"><i class="fas fa-list-check me-2 text-primary"></i>Task Rows</h5>
+                <button type="button" id="addRowBtn" class="btn btn-sm btn-dark rounded-pill px-3">
+                    <i class="fas fa-plus me-1"></i>Add Row
+                </button>
+            </div>
+            <div class="card-body p-0">
+                <div class="table-responsive">
+                    <table class="table mb-0" id="sheetTable">
+                        <thead>
+                            <tr>
+                                <th style="width:15%">Assigned To <span class="text-lowercase fw-normal">(optional)</span></th>
+                                <th style="width:12%">Or Team</th>
+                                <th style="width:14%">Title</th>
+                                <th style="width:18%">Description</th>
+                                <th style="width:11%">Project</th>
+                                <th style="width:8%">Priority</th>
+                                <th style="width:10%">Planned Start</th>
+                                <th style="width:10%">Planned Finish</th>
+                                <th style="width:2%"></th>
+                            </tr>
+                        </thead>
+                        <tbody id="sheetBody"></tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+
+        <div class="d-flex justify-content-end mb-5">
+            <button type="submit" id="saveSheetBtn" class="btn btn-primary btn-lg rounded-pill px-5 shadow">
+                <i class="fas fa-save me-2"></i>Save Sheet
+            </button>
+        </div>
+    </form>
+
+    <!-- Team snapshot: open task counts + quick reschedule -->
+    <div class="card ts-card shadow-sm mb-5">
+        <div class="card-header bg-white py-3 border-0 d-flex justify-content-between align-items-center flex-wrap gap-2">
+            <h5 class="mb-0 fw-bold"><i class="fas fa-users me-2 text-primary"></i>Team Members — Open Tasks</h5>
+            <div class="d-flex gap-2">
+                <button type="button" class="btn btn-sm btn-outline-secondary" id="snapExpand"><i class="fas fa-angles-down me-1"></i>Show all</button>
+                <button type="button" class="btn btn-sm btn-outline-secondary" id="snapCollapse"><i class="fas fa-angles-up me-1"></i>Hide all</button>
+            </div>
+        </div>
+        <div class="card-body pt-0" id="teamSnapshot"></div>
+    </div>
+</div>
+
+<template id="rowTemplate">
+    <tr class="task-row">
+        <td><button type="button" class="pick-btn row-pick"><i class="fas fa-user-plus me-1"></i><span class="pick-label">Choose...</span></button></td>
+        <td>
+            <select class="form-select form-select-sm row-team" aria-label="Team">
+                <option value="">—</option>
+            </select>
+        </td>
+        <td><input type="text" class="form-control form-control-sm row-title" maxlength="200" placeholder="Title" aria-label="Title"></td>
+        <td><textarea class="form-control form-control-sm row-description" rows="1" placeholder="Details (optional)" aria-label="Description"></textarea></td>
+        <td>
+            <select class="form-select form-select-sm row-project" aria-label="Project">
+                <option value="">No project</option>
+                {% for proj in projects %}<option value="{{ proj.id }}">{{ proj.name }}</option>{% endfor %}
+            </select>
+        </td>
+        <td>
+            <select class="form-select form-select-sm row-priority" aria-label="Priority">
+                <option value="low">Low</option>
+                <option value="medium" selected>Medium</option>
+                <option value="high">High</option>
+            </select>
+        </td>
+        <td><input type="date" class="form-control form-control-sm row-start" aria-label="Planned start"></td>
+        <td><input type="date" class="form-control form-control-sm row-end" aria-label="Planned finish"></td>
+        <td class="text-center pt-2"><button type="button" class="btn btn-sm text-danger remove-row-btn" aria-label="Remove row"><i class="fas fa-trash"></i></button></td>
+    </tr>
+</template>
+
+{{ member_groups|json_script:"groups-data" }}
+{{ teams_data|json_script:"teams-data" }}
+{{ open_tasks_by_employee|json_script:"open-tasks-data" }}
+<script>
+    window.PICKER_GROUPS = JSON.parse(document.getElementById('groups-data').textContent);
+</script>
+{% include "partials/employee_picker.html" %}
+
+<script>
+const TEAMS = JSON.parse(document.getElementById('teams-data').textContent);
+const OPEN_TASKS = JSON.parse(document.getElementById('open-tasks-data').textContent);
+const TODAY = "{{ today }}";
+const CSRF = document.querySelector('[name=csrfmiddlewaretoken]').value;
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+// ---------------- Team snapshot (grouped by team, busiest first) ----------------
+function renderSnapshot() {
+    const el = document.getElementById('teamSnapshot');
+    if (!PICKER_GROUPS.length) { el.innerHTML = '<p class="text-muted mb-0">No team members found.</p>'; return; }
+    el.innerHTML = PICKER_GROUPS.map(g => `
+        <div class="snap-group">
+            <div class="snap-head" data-bs-toggle="collapse" data-bs-target="#snap-${esc(g.key)}">
+                <strong class="small"><i class="fas fa-chevron-down chev me-2"></i>${esc(g.title)}</strong>
+                <span><span class="badge bg-light text-dark border">${g.members.length}</span>
+                      <span class="badge ${g.open_total ? 'bg-warning text-dark' : 'bg-success'}">${g.open_total} open</span></span>
+            </div>
+            <div class="collapse show snap-collapse" id="snap-${esc(g.key)}">
+                ${g.members.map(m => {
+                    const tasks = OPEN_TASKS[m.id] || [];
+                    return `<div class="snap-member">
+                        <div class="d-flex justify-content-between align-items-center">
+                            <span class="fw-semibold small">${esc(m.name)}</span>
+                            <span class="badge rounded-pill ${m.open_tasks > 0 ? 'bg-warning text-dark' : 'bg-success'}">${m.open_tasks} open</span>
+                        </div>
+                        <div class="d-flex flex-wrap mt-1">${tasks.map(t => `
+                            <div class="open-task-chip" data-task-id="${t.id}">
+                                <a href="${esc(t.url)}" class="text-decoration-none text-dark">${esc(t.title)}</a>
+                                <input type="date" class="reschedule-start" value="${esc(t.start_plan_date)}" title="Planned Start" aria-label="Planned start">
+                                <input type="date" class="reschedule-end" value="${esc(t.end_plan_date)}" title="Planned Finish" aria-label="Planned finish">
+                                <button type="button" class="btn btn-sm btn-link p-0 reschedule-save" title="Save new dates"><i class="fas fa-check text-success"></i></button>
+                            </div>`).join('') || '<span class="text-muted small">No open tasks</span>'}</div>
+                    </div>`;
+                }).join('')}
+            </div>
+        </div>`).join('');
+
+    el.querySelectorAll('.snap-collapse').forEach(c => {
+        const head = el.querySelector(`[data-bs-target="#${c.id}"]`);
+        c.addEventListener('hide.bs.collapse', () => head.classList.add('collapsed'));
+        c.addEventListener('show.bs.collapse', () => head.classList.remove('collapsed'));
+    });
+    el.querySelectorAll('.reschedule-save').forEach(btn => btn.addEventListener('click', function () {
+        const chip = this.closest('.open-task-chip');
+        const body = new URLSearchParams({
+            start_plan_date: chip.querySelector('.reschedule-start').value,
+            end_plan_date: chip.querySelector('.reschedule-end').value,
+            format: 'json',
+        });
+        fetch(`/tasks/${chip.dataset.taskId}/reschedule/`, {
+            method: 'POST',
+            headers: { 'X-CSRFToken': CSRF, 'X-Requested-With': 'XMLHttpRequest' },
+            body,
+        }).then(r => r.json()).then(data => {
+            if (data.ok) this.innerHTML = '<i class="fas fa-check-circle text-success"></i>';
+            else alert(data.error || 'Could not reschedule this task.');
+        }).catch(() => alert('Could not reschedule this task.'));
+    }));
+}
+renderSnapshot();
+const snapCollapses = () => [...document.querySelectorAll('.snap-collapse')].map(c => bootstrap.Collapse.getOrCreateInstance(c, { toggle: false }));
+document.getElementById('snapExpand').addEventListener('click', () => snapCollapses().forEach(c => c.show()));
+document.getElementById('snapCollapse').addEventListener('click', () => snapCollapses().forEach(c => c.hide()));
+
+// ---------------- Sheet rows ----------------
+const sheetBody = document.getElementById('sheetBody');
+const rowTemplate = document.getElementById('rowTemplate');
+
+function addRow() {
+    const tr = rowTemplate.content.cloneNode(true).querySelector('tr');
+    tr.dataset.employees = '[]';
+
+    const teamSel = tr.querySelector('.row-team');
+    TEAMS.forEach(t => teamSel.insertAdjacentHTML('beforeend',
+        `<option value="${t.id}">${esc(t.title)}${t.leader ? ' — ' + esc(t.leader) : ''}</option>`));
+
+    const pick = tr.querySelector('.row-pick');
+    const label = tr.querySelector('.pick-label');
+    pick.addEventListener('click', () => {
+        EmployeePicker.open({
+            multiple: true, title: 'Assign this row to',
+            selected: JSON.parse(tr.dataset.employees),
+            onDone: ids => {
+                tr.dataset.employees = JSON.stringify(ids);
+                label.textContent = ids.length ? ids.map(EmployeePicker.nameOf).join(', ') : 'Choose...';
+                pick.classList.toggle('has-value', ids.length > 0);
+            },
+        });
+    });
+
+    tr.querySelector('.row-start').value = TODAY;
+    tr.querySelector('.row-end').value = TODAY;
+    tr.querySelector('.remove-row-btn').addEventListener('click', () => tr.remove());
+    sheetBody.appendChild(tr);
+}
+
+document.getElementById('addRowBtn').addEventListener('click', addRow);
+addRow(); addRow(); addRow();
+
+document.getElementById('sheetForm').addEventListener('submit', function (e) {
+    e.preventDefault();
+    const rows = [...sheetBody.querySelectorAll('tr')];
+    const problems = [];
+    const payload = [];
+    rows.forEach((tr, i) => {
+        const row = {
+            employee_ids: JSON.parse(tr.dataset.employees),
+            team_id: tr.querySelector('.row-team').value,
+            title: tr.querySelector('.row-title').value.trim(),
+            description: tr.querySelector('.row-description').value.trim(),
+            project_id: tr.querySelector('.row-project').value,
+            priority: tr.querySelector('.row-priority').value,
+            start_plan_date: tr.querySelector('.row-start').value,
+            end_plan_date: tr.querySelector('.row-end').value,
+        };
+        const blank = !row.title && !row.employee_ids.length && !row.team_id && !row.description;
+        if (blank) return;
+        if (!row.title) problems.push(`Row ${i + 1}: title is required.`);
+        else if (!row.employee_ids.length && !row.team_id) problems.push(`Row ${i + 1}: choose an employee or a team.`);
+        else if (row.end_plan_date && row.start_plan_date && row.end_plan_date < row.start_plan_date) problems.push(`Row ${i + 1}: planned finish is before planned start.`);
+        else payload.push(row);
+    });
+    if (problems.length) { alert(problems.join('\n')); return; }
+    if (!payload.length) { alert('Add at least one row with a title and an employee or team.'); return; }
+    document.getElementById('payloadField').value = JSON.stringify(payload);
+    this.submit();
+});
+</script>
+{% endblock %}

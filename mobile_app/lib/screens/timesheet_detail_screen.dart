@@ -74,7 +74,6 @@ class _TimesheetDetailScreenState extends State<TimesheetDetailScreen> {
               InfoRow(Icons.access_time_rounded, 'Time', '${Fmt.time12(e.timeStart)} – ${Fmt.time12(e.timeEnd)}'),
             InfoRow(Icons.hourglass_bottom_rounded, 'Hours', e.isScheduled ? 'Planned' : '${Fmt.hm(e.hours)} (${Fmt.dec(e.hours)} h)'),
             InfoRow(Icons.place_rounded, 'Location', e.onsiteAbroad ? 'Onsite abroad' : (e.onsiteEgypt ? 'Onsite Egypt' : 'Office / remote')),
-            InfoRow(Icons.flag_rounded, 'Status', e.statusLabel),
             const Divider(height: 28),
             const Text('Description', style: TextStyle(fontWeight: FontWeight.w700, color: AppColors.muted)),
             const SizedBox(height: 6),

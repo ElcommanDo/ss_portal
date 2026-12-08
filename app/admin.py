@@ -12,15 +12,15 @@ from .resources import (
 )
 class CustomUserAdmin(UserAdmin, ImportExportModelAdmin):
     # Fields shown in list view
-    list_display = ('username', 'full_name', 'role', 'is_active', 'is_staff')
-    list_filter = ('role', 'is_active', 'is_staff')
+    list_display = ('username', 'full_name', 'role', 'is_active', 'is_staff', 'hide_from_tasks')
+    list_filter = ('role', 'is_active', 'is_staff', 'hide_from_tasks')
     search_fields = ('username', 'full_name')
     resource_class = CustomUserResource
 
     # Fieldsets for editing users
     fieldsets = (
         (None, {'fields': ('username', 'password')}),
-        ('Personal Info', {'fields': ('full_name', 'role', 'email')}),
+        ('Personal Info', {'fields': ('full_name', 'role', 'email', 'team', 'hide_from_tasks')}),
         ('Permissions', {'fields': ('is_active', 'is_staff', 'is_superuser', 'groups', 'user_permissions')}),
     )
 
@@ -62,3 +62,14 @@ class ProjectAdmin(ImportExportModelAdmin):
 @admin.register(models.EmployeeKPI)
 class EmployeeKPIAdmin(admin.ModelAdmin):
     list_filter = ['employee']
+
+@admin.register(models.Notification)
+class NotificationAdmin(admin.ModelAdmin):
+    list_display = ('recipient', 'title', 'is_read', 'created_at')
+    list_filter = ('is_read',)
+
+
+@admin.register(models.TaskActivity)
+class TaskActivityAdmin(admin.ModelAdmin):
+    list_display = ('task', 'kind', 'author', 'created_at')
+    list_filter = ('kind',)

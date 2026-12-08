@@ -44,6 +44,7 @@ from .models import (
     Assignement,
     CustomUser,
     EmployeeKPI,
+    Notification,
     Project,
     ProjectCost,
     Team,
@@ -52,6 +53,16 @@ from .models import (
     Vacation,
 )
 from .utils import get_priority_color, get_status_color
+from .task_utils import (
+    can_reschedule_task,
+    can_supervise_task,
+    can_view_task,
+    grouped_members,
+    log_activity,
+    notify,
+    visible_employees,
+    visible_teams,
+)
 
 API_VERSION = 1
 
@@ -70,7 +81,7 @@ def can_process_vacations(u):
 
 def sees_all_vacations(u):
     """views.vacation_requests"""
-    return u.role in ("leader", "delivery-manager", "ceo") or u.is_superuser or u.is_staff
+    return u.role in ("leader", "delivery-manager", "ceo", "maximo-manager") or u.is_superuser or u.is_staff
 
 
 def capabilities(u):
@@ -97,13 +108,11 @@ def leader_scope_users(u):
 
 
 def assignable_employees(u):
-    if web.is_leader(u):
-        qs = leader_scope_users(u)
-    elif web.is_admin(u) or web.is_manager(u):
-        qs = CustomUser.objects.all()
-    else:
-        qs = CustomUser.objects.none()
-    return qs.filter(is_active=True).select_related("team").order_by("full_name")
+    """Same rule as the web Tasks screens: leaders see their team, managers everyone,
+    hidden people (hide_from_tasks) never."""
+    if not (web.is_leader(u) or web.is_admin(u) or web.is_manager(u)):
+        return CustomUser.objects.none()
+    return visible_employees(u).order_by("full_name")
 
 
 def can_view_timesheet(u, ts):
@@ -185,8 +194,8 @@ def entry_json(e):
         "task_description": e.task_description,
         "hours": num(e.hours),
         "work_date": fmt_d(e.work_date),
-        "status": e.status,
-        "status_label": e.get_status_display(),
+        "title": e.title,
+        "task_id": e.task_id,
         "is_scheduled": e.is_scheduled,
         "time_start": fmt_t(e.time_start),
         "time_end": fmt_t(e.time_end),
@@ -197,22 +206,49 @@ def entry_json(e):
     }
 
 
+# API status values <-> Assignement.status values
+MISSION_STATUS_TO_API = {
+    "Assigned": "pending", "Pending": "pending", "InProgress": "in_progress",
+    "Completed": "completed", "Reopened": "reopened", "Closed": "closed", "Cancelled": "cancelled",
+}
+MISSION_STATUS_FROM_API = {"pending": "Assigned", "in_progress": "InProgress", "completed": "Completed"}
+
+
 def mission_json(m, now=None):
     now = now or timezone.now()
-    status = (m.status or "").lower()
+    status = MISSION_STATUS_TO_API.get(m.status, (m.status or "").lower())
     return {
         "id": m.pk,
+        "title": m.title,
         "body": m.body,
         "priority": (m.priority or "").lower(),
         "status": status,
+        "status_label": m.get_status_display(),
         "is_task": m.is_task,
         "project": project_brief(m.project),
+        "team": {"id": m.team_id, "title": m.team.title} if m.team_id else None,
         "deadline": fmt_dt(m.deadline),
-        "is_overdue": bool(m.deadline and m.deadline < now and status != "completed"),
+        "planned_start": fmt_d(m.start_plan_date),
+        "planned_finish": fmt_d(m.end_plan_date),
+        "actual_start": fmt_d(m.actual_start_date),
+        "actual_finish": fmt_d(m.actual_end_date),
+        "is_overdue": bool(m.deadline and m.deadline < now and status not in ("completed", "closed")),
         "created_at": fmt_dt(m.created_at),
         "updated_at": fmt_dt(m.updated_at),
         "employee": user_brief(m.employee),
         "created_by": user_brief(m.created_by),
+    }
+
+
+def notification_json(n):
+    return {
+        "id": n.pk,
+        "title": n.title,
+        "message": n.message,
+        "url": n.url,
+        "task_id": n.task_id,
+        "is_read": n.is_read,
+        "created_at": fmt_dt(n.created_at),
     }
 
 
@@ -271,7 +307,7 @@ def allowed_entry_projects(u):
 
 TASK_TYPES = [{"value": v, "label": l} for v, l in TimesheetEntry._meta.get_field("task_type").choices]
 TASK_TYPE_VALUES = {t["value"] for t in TASK_TYPES}
-MISSION_STATUSES = ["pending", "in_progress", "completed"]
+MISSION_STATUSES = ["pending", "in_progress", "completed", "reopened", "closed"]
 MISSION_PRIORITIES = ["high", "medium", "low"]
 
 
@@ -440,17 +476,7 @@ def dashboard(request):
 # =========================================================================== #
 SUMMARY_ANNOTATIONS = dict(
     total_hours=Sum("tasks__hours"),
-    rejected_count=Count("tasks", filter=Q(tasks__status="REJECTED")),
-    inprogress_count=Count("tasks", filter=Q(tasks__status="Inprogress")),
-    approved_count=Count("tasks", filter=Q(tasks__status="APPROVED")),
     total_task_count=Count("tasks"),
-)
-SUMMARY_STATUS = Case(
-    When(rejected_count__gt=0, then=Value("REJECTED")),
-    When(inprogress_count__gt=0, then=Value("PENDING")),
-    When(approved_count=F("total_task_count"), total_task_count__gt=0, then=Value("APPROVED")),
-    default=Value("MIXED"),
-    output_field=CharField(),
 )
 
 
@@ -463,14 +489,12 @@ def my_timesheets(request):
     """views.user_timesheets (logged or scheduled) — one row per day."""
     scheduled = _flag(request, "scheduled")
     qs = Timesheet.objects.filter(user=request.user, tasks__is_scheduled=scheduled).select_related("user")
-    qs = qs.annotate(**SUMMARY_ANNOTATIONS).annotate(summary_status=SUMMARY_STATUS)
+    qs = qs.annotate(**SUMMARY_ANNOTATIONS)
 
     filters = Q()
     work_date = parse_iso_date(request.GET.get("work_date"), "work_date", required=False)
     if work_date:
         filters &= Q(date=work_date)
-    if request.GET.get("status"):
-        filters &= Q(tasks__status=request.GET["status"])
     month = request.GET.get("month")  # YYYY-MM (app convenience filter)
     if month:
         try:
@@ -486,7 +510,6 @@ def my_timesheets(request):
             "date": fmt_d(ts.date),
             "total_hours": num(ts.total_hours),
             "tasks_count": ts.total_task_count,
-            "summary_status": ts.summary_status,
         }
 
     return ok(paginate(request, qs, ser))
@@ -585,7 +608,6 @@ def _create_entry(request):
             task_description=description,
             hours=hours,
             task_type=task_type,
-            status="Inprogress",
             time_sheet=timesheet,
             is_scheduled=is_scheduled,
             time_start=start,
@@ -715,18 +737,25 @@ def missions(request):
     if request.method == "POST":
         return _create_mission(request)
     box = request.GET.get("box", "assigned")
-    base = Assignement.objects.select_related("employee", "employee__team", "created_by", "created_by__team", "project")
+    base = Assignement.objects.select_related("employee", "employee__team", "created_by", "created_by__team",
+                                              "project", "team")
     if box == "created":
         qs = base.filter(created_by=u)
+        if request.GET.get("employee"):
+            qs = qs.filter(employee_id=int_or_none(request.GET["employee"]))
+    elif box == "team":
+        # tasks of the people this user can see (leader: own team, managers: everyone)
+        qs = base.filter(employee__in=assignable_employees(u))
         if request.GET.get("employee"):
             qs = qs.filter(employee_id=int_or_none(request.GET["employee"]))
     else:
         qs = base.filter(employee=u)
     st = (request.GET.get("status") or "").lower()
     if st == "open":
-        qs = qs.exclude(status__iexact="completed")
+        qs = qs.filter(status__in=Assignement.OPEN_STATUSES)
     elif st:
-        qs = qs.filter(status__iexact=st)
+        wanted = [k for k, v in MISSION_STATUS_TO_API.items() if v == st] or [st]
+        qs = qs.filter(status__in=wanted)
     now = timezone.now()
     return ok(paginate(request, qs.order_by("-deadline"), lambda m: mission_json(m, now)))
 
@@ -736,58 +765,74 @@ def _create_mission(request):
     u = request.user
     if not can_review(u):
         raise ApiError("You do not have permission to assign missions.", 403)
+    from .task_views import _notify_assignment, create_task
+
     data = read_json(request)
-    employee = assignable_employees(u).filter(pk=int_or_none(data.get("employee"))).first()
-    if employee is None:
-        raise ApiError("Please select an employee from your team.", field="employee")
+    employee = None
+    if data.get("employee"):
+        employee = assignable_employees(u).filter(pk=int_or_none(data.get("employee"))).first()
+        if employee is None:
+            raise ApiError("Please select an employee from your team.", field="employee")
+    team = None
+    if data.get("team"):
+        team = visible_teams(u).filter(pk=int_or_none(data.get("team"))).first()
+        if team is None:
+            raise ApiError("Team not found.", field="team")
+    if employee is None and team is None:
+        raise ApiError("Choose an employee, or a team so the task goes to its leader.", field="employee")
+    title = (data.get("title") or "").strip()
     body = (data.get("body") or "").strip()
-    if not body:
-        raise ApiError("Mission details are required.", field="body")
+    if not (title or body):
+        raise ApiError("Task title is required.", field="title")
     priority = (data.get("priority") or "medium").lower()
     if priority not in MISSION_PRIORITIES:
         raise ApiError("Invalid priority.", field="priority")
+    planned_start = parse_iso_date(data.get("planned_start"), "planned_start", required=False)
+    planned_finish = parse_iso_date(data.get("planned_finish"), "planned_finish", required=False)
+    deadline = None
     raw_deadline = data.get("deadline") or ""
-    try:
-        deadline = datetime.strptime(raw_deadline[:16], "%Y-%m-%dT%H:%M")
-    except ValueError:
-        raise ApiError("Deadline is required (YYYY-MM-DDTHH:MM).", field="deadline")
-    deadline = timezone.make_aware(deadline)  # same interpretation as the web datetime-local input
+    if not planned_finish:
+        try:
+            deadline = timezone.make_aware(datetime.strptime(raw_deadline[:16], "%Y-%m-%dT%H:%M"))
+        except ValueError:
+            raise ApiError("Planned finish (YYYY-MM-DD) or deadline (YYYY-MM-DDTHH:MM) is required.",
+                           field="planned_finish")
+        planned_finish = timezone.localtime(deadline).date()
+    if planned_start and planned_finish < planned_start:
+        raise ApiError("Planned finish cannot be before planned start.", field="planned_finish")
     project = None
     if data.get("project"):
         project = Project.objects.filter(pk=int_or_none(data["project"])).first()
         if project is None:
             raise ApiError("Project not found.", field="project")
 
-    m = Assignement.objects.create(
-        employee=employee, body=body, status="Pending", created_by=u, priority=priority,
-        deadline=deadline, project=project, is_task=bool(data.get("is_task")),
-    )
-
-    email_sent = False
-    if employee.email:
-        html = render_to_string("mission_notification.html", {
-            "employee": employee.full_name,
-            "project": project.name if project else "General",
-            "priority": m.priority,
-            "deadline": m.deadline,
-            "body": m.body,
-            "accept_url": site_url(request, "accept_mission", pk=m.pk),
-        })
-        email_sent = safe_send(
-            send_mail,
-            f"🚀 New Mission Assigned: {project.name if project else 'General Task'}",
-            "", settings.DEFAULT_FROM_EMAIL, [employee.email], html_message=html, fail_silently=False,
-        )
+    m, err = create_task(request, employee=employee, team=team, title=title or body[:60], body=body,
+                         priority=priority, project=project, start_plan=planned_start,
+                         end_plan=planned_finish, deadline=deadline)
+    if err:
+        raise ApiError(f"Task not created: {err}.", field="team")
+    email_sent = safe_send(_notify_assignment, request, m, routed_to_team=employee is None)
     return ok({"detail": "The Assignment Created Successfully.", "mission": mission_json(m),
-               "email_sent": email_sent}, status=201)
+               "email_sent": bool(email_sent)}, status=201)
 
 
 @api_view(["GET"])
 def mission_detail(request, pk):
-    m = get_object_or_404(Assignement.objects.select_related("employee", "created_by", "project"), pk=pk)
-    if request.user.pk not in (m.employee_id, m.created_by_id) and not web.is_admin(request.user):
+    m = get_object_or_404(Assignement.objects.select_related("employee", "created_by", "project", "team"), pk=pk)
+    if not can_view_task(request.user, m):
         raise ApiError("You do not have permission to view this mission.", 403)
-    return ok(mission_json(m))
+    data = mission_json(m)
+    entries_qs = m.timesheet_entries.select_related("user", "project").order_by("-work_date", "-created_at")
+    data["timesheet_entries"] = [entry_json(e) for e in entries_qs]
+    data["total_hours"] = num(sum((e.hours for e in entries_qs), Decimal("0")))
+    data["history"] = [{
+        "kind": a.kind, "kind_label": a.get_kind_display(), "message": a.message,
+        "old_value": a.old_value, "new_value": a.new_value,
+        "author": a.author.full_name if a.author else None, "created_at": fmt_dt(a.created_at),
+    } for a in m.activities.select_related("author")[:50]]
+    data["can_reschedule"] = can_reschedule_task(request.user, m)
+    data["can_reopen"] = can_supervise_task(request.user, m) and m.status in ("Completed", "Closed")
+    return ok(data)
 
 
 @api_view(["POST"])
@@ -797,10 +842,20 @@ def mission_status(request, pk):
     if m.employee_id != request.user.pk:
         raise ApiError("You are not authorized to update this mission.", 403)
     new_status = (read_json(request).get("status") or "").lower()
-    if new_status not in MISSION_STATUSES:
-        raise ApiError("Status is required.", field="status")
-    m.status = new_status
+    if new_status not in MISSION_STATUS_FROM_API:
+        raise ApiError("Status must be one of: pending, in_progress, completed.", field="status")
+    if m.status == "Closed":
+        raise ApiError("This task is closed.", field="status")
+    m.status = MISSION_STATUS_FROM_API[new_status]
+    if m.status == "InProgress" and not m.actual_start_date:
+        m.actual_start_date = timezone.localdate()
+    if m.status == "Completed":
+        m.actual_end_date = timezone.localdate()
     m.save()
+    Notification.objects.create(
+        recipient=m.created_by,
+        title=f"{m.employee.full_name} set “{m.display_title}” to {m.get_status_display()}",
+        url=reverse("task_detail", args=[m.pk]), task=m)
 
     ctx = {
         "creator_name": m.created_by.full_name or m.created_by.username,
@@ -813,7 +868,7 @@ def mission_status(request, pk):
         "status_color": get_status_color(new_status),
         "body": m.body,
         "updated_at": m.updated_at.strftime("%d %B %Y at %I:%M %p"),
-        "mission_detail_url": site_url(request, "missions_list"),
+        "mission_detail_url": site_url(request, "task_detail", task_id=m.pk),
     }
     recipients = [x for x in [m.created_by.email, "semad@smartsystemeg.com", "amustafa@smartsystemeg.com"] if x]
 
@@ -873,6 +928,112 @@ def mission_remind(request, pk):
     return ok({"detail": f"Reminder sent to {m.employee.username}!"})
 
 
+@api_view(["POST"])
+def mission_reschedule(request, pk):
+    """Change planned finish (and optionally planned start) — assignee, creator, leader or manager."""
+    m = get_object_or_404(Assignement.objects.select_related("employee", "created_by", "project", "team"), pk=pk)
+    u = request.user
+    if not can_reschedule_task(u, m):
+        raise ApiError("You are not allowed to reschedule this task.", 403)
+    if m.status == "Closed":
+        raise ApiError("A closed task cannot be rescheduled.")
+    data = read_json(request)
+    new_end = parse_iso_date(data.get("planned_finish"), "planned_finish")
+    new_start = parse_iso_date(data.get("planned_start"), "planned_start", required=False) or m.start_plan_date
+    if new_start and new_end < new_start:
+        raise ApiError("Planned finish cannot be before planned start.", field="planned_finish")
+    old_end = m.end_plan_date
+    m.start_plan_date = new_start
+    m.end_plan_date = new_end
+    m.deadline = timezone.make_aware(datetime.combine(new_end, time(23, 59)))
+    m.save()
+    reason = (data.get("reason") or "").strip()
+    if old_end != new_end:
+        log_activity(m, u, "reschedule", reason, old_end or "-", new_end)
+        target = m.created_by if u.pk == m.employee_id else m.employee
+        if target.pk != u.pk:
+            msg = f"{u.full_name} moved the planned finish from {old_end or '-'} to {new_end}."
+            if reason:
+                msg += f" Reason: {reason}"
+            notify(target, f"Task rescheduled: {m.display_title}", msg,
+                   url=reverse("task_detail", args=[m.pk]), task=m)
+    return ok({"detail": f"Planned finish is now {new_end}.", "mission": mission_json(m)})
+
+
+@api_view(["POST"])
+def mission_reopen(request, pk):
+    """Reviewer reopens a completed task with feedback (e-mail + notification to the engineer)."""
+    m = get_object_or_404(Assignement.objects.select_related("employee", "created_by", "project", "team"), pk=pk)
+    u = request.user
+    if not can_supervise_task(u, m):
+        raise ApiError("Only the task creator, the team leader or a manager can reopen this task.", 403)
+    if m.status not in ("Completed", "Closed"):
+        raise ApiError("Only a completed (or closed) task can be reopened.")
+    data = read_json(request)
+    feedback = (data.get("feedback") or "").strip()
+    if not feedback:
+        raise ApiError("Feedback is required.", field="feedback")
+    new_end = parse_iso_date(data.get("planned_finish"), "planned_finish", required=False)
+    old_status = m.status
+    m.status = "Reopened"
+    m.actual_end_date = None
+    m.closed_by = None
+    m.closed_at = None
+    if new_end:
+        m.end_plan_date = new_end
+        m.deadline = timezone.make_aware(datetime.combine(new_end, time(23, 59)))
+    m.save()
+    log_activity(m, u, "reopen", feedback, old_status, "Reopened")
+    html = render_to_string("task_reopen_email.html", {
+        "task": m, "reviewer": u, "feedback": feedback,
+        "task_url": site_url(request, "task_detail", task_id=m.pk),
+    })
+    email_sent = notify(m.employee, f"Task reopened: {m.display_title}", f"{u.full_name}: {feedback}",
+                        url=reverse("task_detail", args=[m.pk]), task=m,
+                        email_html=html, email_subject=f"🔁 Task Reopened - {m.display_title}")
+    return ok({"detail": "Task reopened.", "mission": mission_json(m), "email_sent": email_sent})
+
+
+@api_view(["GET"])
+def mission_people(request):
+    """Team members grouped by team, busiest first (leader: own team only; managers: everyone)."""
+    u = request.user
+    if not (web.is_leader(u) or web.is_admin(u) or web.is_manager(u)):
+        return ok({"groups": [], "teams": []})
+    return ok({
+        "groups": grouped_members(u),
+        "teams": [{"id": t.pk, "title": t.title, "leader": t.team_lead} for t in visible_teams(u)],
+    })
+
+
+# =========================================================================== #
+# NOTIFICATIONS
+# =========================================================================== #
+@api_view(["GET"])
+def notifications(request):
+    qs = Notification.objects.filter(recipient=request.user)
+    if _flag(request, "unread"):
+        qs = qs.filter(is_read=False)
+    result = paginate(request, qs, notification_json)
+    result["unread_count"] = Notification.objects.filter(recipient=request.user, is_read=False).count()
+    return ok(result)
+
+
+@api_view(["POST"])
+def notification_read(request, pk):
+    n = get_object_or_404(Notification, pk=pk, recipient=request.user)
+    if not n.is_read:
+        n.is_read = True
+        n.save(update_fields=["is_read"])
+    return ok(notification_json(n))
+
+
+@api_view(["POST"])
+def notifications_read_all(request):
+    updated = Notification.objects.filter(recipient=request.user, is_read=False).update(is_read=True)
+    return ok({"updated": updated})
+
+
 # =========================================================================== #
 # VACATIONS
 # =========================================================================== #
@@ -890,7 +1051,7 @@ def vacations(request):
         if not reason:
             raise ApiError("Please write the reason.", field="reason")
         obj = Vacation.objects.create(user=u, date=v_date, reason=reason, duration=duration, status="pending")
-        sent_to = "afarouk@smartsystemeg.com" if u.role in ("delivery-manager", "top-manager") else "semad@smartsystemeg.com"
+        sent_to = "afarouk@smartsystemeg.com" if u.role in ("delivery-manager", "top-manager", "maximo-manager") else "semad@smartsystemeg.com"
         html = render_to_string("vacation_request_email.html", {
             "vacation": obj, "vacation_url": site_url(request, "vacation_requests")})
         email_sent = safe_send(send_mail, f"🚀 New Vacation Request: {u.username}", "",
@@ -1488,7 +1649,7 @@ def report_project_costs(request):
     return ok(result)
 
 
-UTIL_EXCLUDE = Q(role__in=["top-manager", "project-manager", "admin", "ceo", "delivery-manager"]) | \
+UTIL_EXCLUDE = Q(role__in=["top-manager", "project-manager", "admin", "ceo", "delivery-manager", "maximo-manager"]) | \
                Q(team__title__in=["PMO"])
 
 
@@ -1515,7 +1676,7 @@ def report_utilization(request):
         employees = employees.filter(team__pk=request.GET["team_pk"])
     rows = []
     for emp in employees:
-        qs = TimesheetEntry.objects.filter(user=emp, work_date__range=[start_date, end_date]).exclude(status="DRAFT")
+        qs = TimesheetEntry.objects.filter(user=emp, work_date__range=[start_date, end_date])
         total = qs.aggregate(t=Sum("hours"))["t"] or Decimal("0.00")
         workdays = web.get_workdays(start_date, end_date, emp)
         expected = workdays * 8
@@ -1542,7 +1703,7 @@ def report_utilization_detail(request, employee_id):
     """views.employee_utilization_detail"""
     start_date, end_date = _util_dates(request)
     emp = get_object_or_404(CustomUser, pk=employee_id)
-    qs = TimesheetEntry.objects.filter(user=emp, work_date__range=[start_date, end_date]).exclude(status="DRAFT") \
+    qs = TimesheetEntry.objects.filter(user=emp, work_date__range=[start_date, end_date]) \
         .select_related("project").order_by("-work_date")
     entries_ = list(qs)
     total = sum((e.hours for e in entries_), Decimal("0"))
@@ -1565,7 +1726,7 @@ def report_utilization_detail(request, employee_id):
                                key=lambda x: -x["hours"]),
         "task_data": sorted([{"type": t, "hours": round(h, 2)} for t, h in by_type.items()], key=lambda x: -x["hours"]),
         "entries": [{"work_date": fmt_d(e.work_date), "project": e.project.name,
-                     "task_description": e.task_description, "hours": num(e.hours), "status": e.status,
+                     "task_description": e.task_description, "hours": num(e.hours),
                      "task_type": e.task_type} for e in entries_[:300]],
     })
 
@@ -1584,17 +1745,15 @@ def report_employee_activity(request):
         qs = qs.filter(project__pk=request.GET["project_pk"])
     qs = web.apply_date_filters(qs, start_date, end_date)
     m = qs.aggregate(total_hours=Sum("hours"), total_entries=Count("id"),
-                     approved_count=Count(Case(When(status="APPROVED", then=1))),
                      distinct_projects=Count("project", distinct=True))
     total_entries = m["total_entries"] or 0
-    approved_pct = (m["approved_count"] or 0) / total_entries * 100 if total_entries > 0 else 0
     by_type = defaultdict(float)
     for row in qs.values("task_type").annotate(h=Sum("hours")):
         by_type[row["task_type"]] += float(row["h"] or 0)
 
     def ser(e):
         return {"id": e.pk, "work_date": fmt_d(e.work_date), "project_name": e.project.name, "task_type": e.task_type,
-                "hours": num(e.hours), "status": e.status, "is_scheduled": e.is_scheduled,
+                "hours": num(e.hours), "is_scheduled": e.is_scheduled,
                 "task_description": e.task_description}
 
     result = paginate(request, qs.select_related("project").order_by("-work_date", "-created_at"), ser,
@@ -1606,7 +1765,6 @@ def report_employee_activity(request):
         "end_date": fmt_d(end_date),
         "total_logged_hours": num(m["total_hours"]),
         "total_entries": total_entries,
-        "approved_percent": round(approved_pct, 2),
         "distinct_project_count": m["distinct_projects"] or 0,
         "task_type_hours": sorted([{"type": k, "hours": round(v, 2)} for k, v in by_type.items()],
                                   key=lambda x: -x["hours"]),

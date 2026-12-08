@@ -77,8 +77,8 @@
     <div class="col-md-4">
         <div class="card text-white bg-primary shadow h-100">
             <div class="card-body">
-                <h6 class="card-title text-muted">Entries Approved (%)</h6>
-                <p class="fs-4 fw-bold">{{ approved_percent|default:"0.00" }}%</p>
+                <h6 class="card-title text-muted">Total Entries</h6>
+                <p class="fs-4 fw-bold">{{ total_entries|default:"0" }}</p>
             </div>
         </div>
     </div>
@@ -115,7 +115,7 @@
                         <th>Project</th>
                         <th>Task Type</th>
                         <th>Hours</th>
-                        <th>Status</th>
+                        <th>Description</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -126,15 +126,7 @@
                         <td>{{ entry.project_name }}</td>
                         <td>{{ entry.task_type }}</td>
                         <td class="fw-bold text-info">{{ entry.hours|default:"0.00" }}h</td>
-                        <td>
-                            {% if entry.status == 'APPROVED' %}
-                                <span class="badge bg-success">{{ entry.status }}</span>
-                            {% elif entry.status == 'REJECTED' %}
-                                <span class="badge bg-danger">{{ entry.status }}</span>
-                            {% else %}
-                                <span class="badge bg-warning text-dark">{{ entry.status }}</span>
-                            {% endif %}
-                        </td>
+                        <td class="small text-muted">{{ entry.task_description|truncatechars:90 }}</td>
                     </tr>
                     {% empty %}
                     <tr>

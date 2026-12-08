@@ -1,6 +1,6 @@
 from django.shortcuts import render, redirect, get_object_or_404
 from django.urls import reverse
-from django.http import FileResponse, Http404
+from django.http import FileResponse, Http404, JsonResponse
 from django.contrib.auth.decorators import login_required, user_passes_test
 from django.contrib.auth import login, logout, authenticate
 from django.contrib import messages
@@ -39,14 +39,15 @@ CustomUser = get_user_model()
 # Create your views here.
 
 def is_admin(user):
-    return user.is_superuser or user.role == "admin"
+    # "maximo-manager" carries every admin / top-management permission
+    return user.is_superuser or user.role in ("admin", "maximo-manager")
 
 def is_manager(user):
-    return user.role in ["project-manager", "delivery-manager", "top-manager", "ceo"] 
+    return user.role in ["project-manager", "delivery-manager", "top-manager", "ceo", "maximo-manager"] 
 
 
 def is_top_manager(user):
-    return user.role in ["delivery-manager", "top-manager", "ceo"] 
+    return user.role in ["delivery-manager", "top-manager", "ceo", "maximo-manager"] 
 
 def is_engineer(user):
     return user.role == "engineer" or user.role == "developer" 
@@ -309,6 +310,13 @@ def timesheet_create(request):
             project_id = request.POST.get('project')
             task_description = request.POST.get('task_description')
             task_type = request.POST.get('task_type')
+            entry_title = request.POST.get('title', '').strip()
+            linked_task_id = request.POST.get('task')
+            linked_task = None
+            if linked_task_id:
+                linked_task = models.Assignement.objects.filter(
+                    pk=linked_task_id, employee=request.user
+                ).exclude(status='Closed').first()
 
             # حساب الساعات
             hours = 0.00
@@ -333,10 +341,11 @@ def timesheet_create(request):
                 user=request.user,
                 project=project,
                 work_date=task_date, # نستخدم الـ Object المحول
+                title=entry_title,
+                task=linked_task,
                 task_description=task_description,
                 hours=hours,
                 task_type=task_type,
-                status='Inprogress',
                 time_sheet=timesheet,
                 is_scheduled=bool(is_scheduled),
                 time_start=request.POST.get('start_time') if not is_scheduled else None,
@@ -357,7 +366,11 @@ def timesheet_create(request):
         except Exception as e:
             messages.error(request, f"An error occurred: {e}")
             
-    context = {'projects': projects, 'today': timezone.localdate()}
+    my_open_tasks = models.Assignement.objects.filter(
+        employee=request.user
+    ).exclude(status='Closed').select_related('project').order_by('-created_at')
+
+    context = {'projects': projects, 'today': timezone.localdate(), 'my_open_tasks': my_open_tasks}
     return render(request, 'add_timesheet.html', context)
 
 # @login_required
@@ -597,11 +610,7 @@ def timesheet_dashboard(request):
     # 1. Determine Initial Queryset (Admin vs. Regular User)
     if is_admin(user):
         entries = models.TimesheetEntry.objects.select_related('user', 'project')
-        status_filter = request.GET.get('status_filter', 'ALL')
         search_term = request.GET.get('search_term', '').strip()
-        
-        if status_filter != 'ALL':
-            entries = entries.filter(status=status_filter)
 
         if search_term:
             search_query = (
@@ -614,7 +623,6 @@ def timesheet_dashboard(request):
 
         context['users'] = models.CustomUser.objects.filter(is_active=True)
         context['projects'] = models.Project.objects.filter(is_active=True)
-        context['status_filter_selected'] = status_filter
         context['search_term_entered'] = search_term
         template = 'dashboard.html' 
 
@@ -681,7 +689,7 @@ def user_edit(request, pk):
                 user_to_edit.set_password(new_password)
                 messages.warning(request, f"Password for {user_to_edit.full_name} was successfully changed.")
             
-            if user_to_edit.role in ['admin', 'ceo', 'project-manager', 'leader']:
+            if user_to_edit.role in ['admin', 'maximo-manager', 'ceo', 'project-manager', 'leader']:
                 user_to_edit.is_staff = True
             else:
                 user_to_edit.is_staff = False
@@ -843,8 +851,6 @@ def export_csv(request):
         'Hours', 
         'Task Description',
         'Task Type',
-         
-        'Status'
     ]
     writer.writerow(header)
 
@@ -865,7 +871,6 @@ def export_csv(request):
             entry.hours,
             entry.task_description,
             entry.task_type,
-            entry.get_status_display(), # Use the human-readable display value
         ]
         writer.writerow(row)
 
@@ -1205,21 +1210,7 @@ def project_timesheets(request, pk):
     queryset = queryset.annotate(
         # Aggregate the sum of ALL hours in this Timesheet (even from other projects)
         total_hours=Sum('tasks__hours'),
-        
-        # Calculate status counts for all tasks in this Timesheet
-        rejected_count=Count('tasks', filter=Q(tasks__status='REJECTED')),
-        inprogress_count=Count('tasks', filter=Q(tasks__status='Inprogress')),
-        approved_count=Count('tasks', filter=Q(tasks__status='APPROVED')),
         total_task_count=Count('tasks')
-    ).annotate(
-        # Determine a single summary status for the Timesheet
-        summary_status=Case(
-            When(rejected_count__gt=0, then=Value('REJECTED')),
-            When(inprogress_count__gt=0, then=Value('PENDING')),
-            When(approved_count=F('total_task_count'), total_task_count__gt=0, then=Value('APPROVED')),
-            default=Value('MIXED'),
-            output_field=CharField()
-        )
     )
 
     # 4. Apply Filters (these filter the resulting Timesheet objects)
@@ -1229,9 +1220,6 @@ def project_timesheets(request, pk):
     user_pk = request.GET.get('user_pk')
     if user_pk: filters &= Q(user__pk=user_pk)
     
-    # Status Filter (Checks if AT LEAST ONE entry in the Timesheet matches the status)
-    status = request.GET.get('status')
-    if status: filters &= Q(tasks__status=status)
 
     # Date Range Filtering
     start_date_str = request.GET.get('start_date')
@@ -1271,7 +1259,6 @@ def project_timesheets(request, pk):
         'page_obj': page_obj,
         'project_total_hours': project_total_hours, 
         'all_users_on_project': all_users_on_project,
-        'status_choices': TimesheetEntry.STATUS_CHOICES,
     }
     
     return render(request, 'project_timesheets.html', context)
@@ -1305,8 +1292,6 @@ def timesheet_detail_entries(request, pk):
         'timesheet': timesheet,
         'entries': entries,
         'total_hours': total_hours,
-        # Assuming TimesheetEntry.STATUS_CHOICES is defined and accessible
-        'status_choices': TimesheetEntry.STATUS_CHOICES,
     }
     
     return render(request, 'timesheet_detail_entries.html', context)
@@ -1329,7 +1314,6 @@ def export_timesheets_csv(queryset):
         'Task Description',
         'Hours',
         'Work Date',
-        'Status',
         'Scheduled',
         'Start Time',
         'End Time',
@@ -1346,7 +1330,7 @@ def export_timesheets_csv(queryset):
                 timesheet.id,
                 timesheet.user.username,
                 timesheet.date,
-                '', '', '', '', '', '', '', '', '', '', '', '', ''
+                '', '', '', '', '', '', '', '', '', '', '', ''
             ])
             continue
 
@@ -1361,7 +1345,6 @@ def export_timesheets_csv(queryset):
                 entry.task_description,
                 entry.hours,
                 entry.work_date,
-                entry.status,
                 entry.is_scheduled,
                 entry.time_start,
                 entry.time_end,
@@ -1391,18 +1374,7 @@ def user_timesheets(request, scheduled=None):
     # 2. Aggregation (Calculate total hours and summary status)
     queryset = queryset.annotate(
         total_hours=Sum('tasks__hours'),
-        rejected_count=Count('tasks', filter=Q(tasks__status='REJECTED')),
-        inprogress_count=Count('tasks', filter=Q(tasks__status='Inprogress')),
-        approved_count=Count('tasks', filter=Q(tasks__status='APPROVED')),
         total_task_count=Count('tasks')
-    ).annotate(
-        summary_status=Case(
-            When(rejected_count__gt=0, then=Value('REJECTED')),
-            When(inprogress_count__gt=0, then=Value('PENDING')),
-            When(approved_count=F('total_task_count'), total_task_count__gt=0, then=Value('APPROVED')),
-            default=Value('MIXED'),
-            output_field=CharField()
-        )
     )
 
     # 3. Simple Date and Status Filtering
@@ -1416,9 +1388,6 @@ def user_timesheets(request, scheduled=None):
         except ValueError: 
             pass 
 
-    status = request.GET.get('status')
-    if status: 
-        filters &= Q(tasks__status=status)
     
     # Apply filters and ensure distinct results for the paginator
     queryset = queryset.filter(filters).distinct().order_by('-date')
@@ -1451,7 +1420,6 @@ def user_timesheets(request, scheduled=None):
         'all_users': models.CustomUser.objects.none(),
         'all_teams': models.Team.objects.none(),
         'all_projects': models.Project.objects.filter(is_public=True, is_active=True),
-        'status_choices': models.TimesheetEntry.STATUS_CHOICES,
         'current_params': query_params.urlencode(), # Only contains filters, not the page
     }
 
@@ -1470,9 +1438,6 @@ def my_timesheet_entries(request, pk):
     if project_pk:
         filters &= Q(project__pk=project_pk)
     
-    status = request.GET.get('status')
-    if status:
-        filters &= Q(status=status)
     
     work_date_str = request.GET.get('work_date')
     if work_date_str:
@@ -1501,7 +1466,6 @@ def my_timesheet_entries(request, pk):
     context = {
         'page_obj': page_obj,
         'user_projects': user_projects,
-        'status_choices': models.TimesheetEntry.STATUS_CHOICES,
         'projects': Project.objects.all()
     }
     
@@ -1521,9 +1485,6 @@ def timesheet_entries(request, pk):
     if project_pk:
         filters &= Q(project__pk=project_pk)
     
-    status = request.GET.get('status')
-    if status:
-        filters &= Q(status=status)
     
     work_date_str = request.GET.get('work_date')
     if work_date_str:
@@ -1552,7 +1513,6 @@ def timesheet_entries(request, pk):
     context = {
         'page_obj': page_obj,
         'user_projects': user_projects,
-        'status_choices': models.TimesheetEntry.STATUS_CHOICES,
         'projects': Project.objects.filter(is_public=True, is_active=True),
         "today": timezone.localdate(),
     }
@@ -2152,49 +2112,41 @@ def reports_status_compliance(request):
     
     global_counts = queryset.aggregate(
         total=Count('id'),
-        approved_count=Count(Case(When(status='APPROVED', then=1))),
-        pending_count=Count(Case(When(Q(status='Inprogress') | Q(status='DRAFT'), then=1))),
-        rejected_count=Count(Case(When(status='REJECTED', then=1))),
+        total_hours=Sum('hours'),
+        employees=Count('user', distinct=True),
+        days=Count('work_date', distinct=True),
     )
-    
+
     total_entries = global_counts['total'] or 0
-    approved_count = global_counts['approved_count'] or 0
-    pending_count = global_counts['pending_count'] or 0
-    rejected_count = global_counts['rejected_count'] or 0
-    
-    approved_percent = (approved_count / total_entries) * 100 if total_entries > 0 else 0
+    total_hours = global_counts['total_hours'] or 0
+    employees_count = global_counts['employees'] or 0
+    days_count = global_counts['days'] or 0
     
     # --- Employee Breakdown Data ---
     
     compliance_data_qs = CustomUser.objects.filter(is_active=True).annotate(
         # FIX: Changed 'timesheetentry__in=queryset' to 'timesheets__in=queryset'
         total_entries=Count('timesheets', filter=Q(timesheets__in=queryset)),
-        approved_count=Count(Case(When(Q(timesheets__in=queryset) & Q(timesheets__status='APPROVED'), then=1))),
-        pending_count=Count(Case(When(Q(timesheets__in=queryset) & (Q(timesheets__status='Inprogress') | Q(timesheets__status='DRAFT')), then=1))),
-        rejected_count=Count(Case(When(Q(timesheets__in=queryset) & Q(timesheets__status='REJECTED'), then=1))),
-    ).filter(total_entries__gt=0).annotate(
-        approved_percent=Case(
-            When(total_entries__gt=0, then=(F('approved_count') / F('total_entries')) * 100),
-            default=Value(0.0),
-            output_field=DecimalField()
-        )
-    ).order_by('-total_entries')
+        total_hours=Sum('timesheets__hours', filter=Q(timesheets__in=queryset)),
+        days_logged=Count('timesheets__work_date', filter=Q(timesheets__in=queryset), distinct=True),
+        last_entry=Max('timesheets__work_date', filter=Q(timesheets__in=queryset)),
+    ).filter(total_entries__gt=0).order_by('-total_entries')
 
     compliance_data = []
     for user in compliance_data_qs:
         compliance_data.append({
             'employee_name': user.full_name or user.username,
             'total_entries': user.total_entries,
-            'approved_percent': round(user.approved_percent, 2),
-            'pending_count': user.pending_count,
-            'rejected_count': user.rejected_count,
+            'total_hours': round(user.total_hours or 0, 2),
+            'days_logged': user.days_logged,
+            'last_entry': user.last_entry,
         })
         
     context = {
         'total_entries': total_entries,
-        'approved_percent': round(approved_percent, 2),
-        'pending_count': pending_count,
-        'rejected_count': rejected_count,
+        'total_hours': round(total_hours, 2),
+        'employees_count': employees_count,
+        'days_count': days_count,
         'compliance_data': compliance_data,
         'all_users': CustomUser.objects.order_by('full_name').all(),
     }
@@ -2213,7 +2165,7 @@ def reports_employee_activity(request):
     selected_employee = None
     activity_data = []
     total_logged_hours = 0
-    approved_percent = 0
+    total_entries = 0
     distinct_project_count = 0
 
     if user_pk:
@@ -2231,16 +2183,12 @@ def reports_employee_activity(request):
             metrics = queryset.aggregate(
                 total_hours=Sum('hours'),
                 total_entries=Count('id'),
-                approved_count=Count(Case(When(status='APPROVED', then=1))),
                 distinct_projects=Count('project', distinct=True)
             )
             
             total_logged_hours = metrics['total_hours'] or 0
             total_entries = metrics['total_entries'] or 0
-            approved_count = metrics['approved_count'] or 0
             distinct_project_count = metrics['distinct_projects'] or 0
-            
-            approved_percent = (approved_count / total_entries) * 100 if total_entries > 0 else 0
             
             # --- Detailed Activity Table Data ---
             activity_data = queryset.select_related('project').order_by('-work_date')
@@ -2251,7 +2199,7 @@ def reports_employee_activity(request):
                 'project_name': entry.project.name,
                 'task_type': entry.task_type,
                 'hours': entry.hours,
-                'status': entry.status,
+                'task_description': entry.task_description,
             } for entry in activity_data]
 
         except CustomUser.DoesNotExist:
@@ -2261,7 +2209,7 @@ def reports_employee_activity(request):
     context = {
         'selected_employee': selected_employee,
         'total_logged_hours': round(total_logged_hours, 2),
-        'approved_percent': round(approved_percent, 2),
+        'total_entries': total_entries,
         'distinct_project_count': distinct_project_count,
         'activity_data': activity_data,
         'all_users': CustomUser.objects.order_by('full_name').all(),
@@ -2793,7 +2741,6 @@ def timesheet_bulk_upload(request):
                     task_description=final_description,
                     hours=hours,
                     task_type=task_type,
-                    status='Inprogress',
                     time_sheet=timesheet,
                     time_start=time_start,
                     time_end=time_end,
@@ -2813,7 +2760,6 @@ def timesheet_bulk_upload(request):
                     task_description=final_description,
                     hours=hours,
                     task_type=task_type,
-                    status='Inprogress',
                     time_sheet=timesheet,
                     time_start=time_start,
                     time_end=time_end,
@@ -3086,7 +3032,7 @@ from weasyprint import HTML
 from collections import defaultdict
 import calendar
 
-EXCLUDED_ROLES = ['project-manager', 'top-manager', 'delivery-manager']
+EXCLUDED_ROLES = ['project-manager', 'top-manager', 'delivery-manager', 'maximo-manager']
 STUDY_Q = Q(task_type__iexact='study')
 
 
@@ -3511,17 +3457,22 @@ def assignement_create(request):
     if request.method == "POST":
         data = request.POST
         try:
-            assignment =Assignement.objects.create(employee=CustomUser.objects.get(id=data.get("employee")),
-                                       body=data.get("body"),
-                                       status="Pending",
-                                       created_by=request.user,
-                                       priority=data.get("priority"),
-                                       deadline=data.get("deadline")
-                                       )
+            project = None
             if data.get("project"):
-                assignment.project=Project.objects.get(id=data.get("project")),
-                assignment.save()
-            subject = f"🚀 New Mission Assigned: {assignment.project.name if assignment.project else 'General Task'}"
+                project = Project.objects.get(id=data.get("project"))
+
+            assignment = Assignement.objects.create(
+                employee=CustomUser.objects.get(id=data.get("employee")),
+                title=data.get("title", "").strip(),
+                body=data.get("body"),
+                status="Assigned",
+                created_by=request.user,
+                priority=data.get("priority"),
+                project=project,
+                deadline=data.get("deadline"),
+            )
+
+            subject = f"🚀 New Task Assigned: {assignment.title or (assignment.project.name if assignment.project else 'General Task')}"
 
             accept_url = request.build_absolute_uri(
                 reverse('accept_mission', kwargs={'pk': assignment.pk})
@@ -3536,22 +3487,29 @@ def assignement_create(request):
                 'accept_url': accept_url,          
             })
 
-            send_mail(
-                subject,
-                "", 
-                settings.DEFAULT_FROM_EMAIL,
-                [assignment.employee.email],
-                html_message=html_message,
-                fail_silently=False,
-            )
-            
+            if assignment.employee.email:
+                try:
+                    send_mail(
+                        subject,
+                        "",
+                        settings.DEFAULT_FROM_EMAIL,
+                        [assignment.employee.email],
+                        html_message=html_message,
+                        fail_silently=False,
+                    )
+                except Exception as mail_err:
+                    messages.warning(request, f"Task saved, but the notification email failed to send: {mail_err}")
+            else:
+                messages.warning(request, "Task saved, but this employee has no email on file, so no notification was sent.")
+
             messages.success(request, "The Assignement Created Successfully..")
             return redirect('assign_task')
 
         except Exception as e:
             messages.warning(request, f'there is an Error Occured {e}')
+    from .task_utils import visible_employees
     return render(request, 'assignment_create.html', {
-        "employees": CustomUser.objects.all(),
+        "employees": visible_employees(request.user).order_by('full_name'),
         "projects": Project.objects.all(),
         "recent_assignments": Assignement.objects.all().order_by('-created_at')[:5]
     })
@@ -3569,84 +3527,6 @@ from django.core.paginator import Paginator
 from django.utils import timezone
 from .models import Assignement, CustomUser, Project 
 
-@login_required
-def missions_list(request):
-    if request.method == "POST":
-        data = request.POST
-        try:
-            assignment =Assignement.objects.create(employee=CustomUser.objects.get(id=data.get("employee")),
-                                       body=data.get("body"),
-                                       status="Pending",
-                                       created_by=request.user,
-                                       priority=data.get("priority"),
-                                       deadline=data.get("deadline")
-                                       )
-            subject = f"🚀 New Mission Assigned: {assignment.project.name if assignment.project else 'General Task'}"
-            if data.get("project"):
-                assignment.project=Project.objects.get(id=data.get("project")),
-                assignment.save()
-            
-            accept_url = request.build_absolute_uri(
-                reverse('accept_mission', kwargs={'pk': assignment.pk})
-            )
-
-            html_message = render_to_string('mission_notification.html', {
-                'employee': assignment.employee.full_name,
-                'project': assignment.project.name if assignment.project else 'General',
-                'priority': assignment.priority,
-                'deadline': assignment.deadline,
-                'body': assignment.body,
-                'accept_url': accept_url,          
-            })
-
-            send_mail(
-                subject,
-                "", 
-                settings.DEFAULT_FROM_EMAIL,
-                [assignment.employee.email],
-                html_message=html_message,
-                fail_silently=False,
-            )
-            
-            messages.success(request, "The Assignement Created Successfully..")
-            return redirect('missions_list')
-
-        except Exception as e:
-            messages.warning(request, f'there is an Error Occured {e}')
-            return redirect("missions_list")
-         
-    user = request.user
-    if is_admin(user) or is_top_manager(user):
-        employees = CustomUser.objects.all()
-    elif is_leader(user):
-        employees = CustomUser.objects.filter(team__team_lead=user.full_name)
-    else:
-        employees = None
-
-    selected_employee_id = request.GET.get('employee')
-
-    created_qs = Assignement.objects.filter(created_by=user).order_by('-deadline')
-    assigned_qs = Assignement.objects.filter(employee=user).order_by('-deadline')
-
-    if selected_employee_id:
-        created_qs = created_qs.filter(employee_id=selected_employee_id)
-
-    paginator_created = Paginator(created_qs, 10) 
-    paginator_assigned = Paginator(assigned_qs, 10)
-
-    page_created = request.GET.get('p_created')
-    page_assigned = request.GET.get('p_assigned')
-
-    created_page_obj = paginator_created.get_page(page_created)
-    assigned_page_obj = paginator_assigned.get_page(page_assigned)
-
-    return render(request, 'missions_list.html', {
-        "employees": employees,
-        "created_tasks_by_me": created_page_obj,
-        "assigned_tasks_to_me": assigned_page_obj,
-        "projects": Project.objects.all(),
-        "now": timezone.now(),
-    })
 
 @login_required
 def send_mission_reminder(request, task_id):
@@ -4176,8 +4056,8 @@ class AdminRequiredMixin(UserPassesTestMixin):
 class ManagementRequiredMixin(UserPassesTestMixin):
     def test_func(self):
         user = self.request.user
-        is_admin = user.is_superuser or user.role == "admin"
-        is_manager = user.role in ["delivery-manager", "top-manager", "ceo", "leader"]
+        is_admin = user.is_superuser or user.role in ("admin", "maximo-manager")
+        is_manager = user.role in ["delivery-manager", "top-manager", "ceo", "leader", "maximo-manager"]
         return user.is_authenticated and (is_admin or is_manager)
 
     def handle_no_permission(self):
@@ -4647,58 +4527,17 @@ def export_kpi_pdf(request, employee_id, year, quarter_month):
 
 from .utils import get_priority_color, get_status_color
 
-@login_required
-def mission_update(request, mission_id):
-    if request.method == "POST":
-        mission = get_object_or_404(Assignement, id=mission_id)
 
-        if mission.employee != request.user:
-            messages.error(request, 'You are not authorized to update this mission.')
-            return redirect('missions_list')
 
-        new_status = request.POST.get("status")
-        if not new_status:
-            messages.error(request, 'Status is required.')
-            return redirect('mission_detail', mission_id=mission_id)  # or wherever you came from
 
-        old_status = mission.status
-        mission.status = new_status
-        mission.save()
 
-        context = {
-            'creator_name': mission.created_by.full_name or mission.created_by.username,
-            'employee_name': mission.employee.full_name or mission.employee.username,
-            'project_name': mission.project.name if mission.project else 'No Project',
-            'priority': mission.priority.upper(),
-            'priority_color': get_priority_color(mission.priority),
-            'deadline': mission.deadline.strftime("%d %B %Y, %I:%M %p"),
-            'new_status': new_status.upper(),
-            'status_color': get_status_color(new_status),
-            'body': mission.body,
-            'updated_at': mission.updated_at.strftime("%d %B %Y at %I:%M %p"),
-            'mission_detail_url': request.build_absolute_uri(
-                reverse('missions_list')
-            ),
-        }
 
-        html_message = render_to_string('mission_status_update.html', context)
-        plain_message = strip_tags(html_message)
 
-        subject = f"🚀 Mission Status Updated - {mission.project.name if mission.project else 'General Mission'}"
 
-        send_mail(
-            subject=subject,
-            message=plain_message,
-            from_email=settings.DEFAULT_FROM_EMAIL,
-            recipient_list=[mission.created_by.email, 'semad@smartsystemeg.com', 'amustafa@smartsystemeg.com'],
-            html_message=html_message,
-            fail_silently=False,
-        )
 
-        messages.success(request, f'Mission status successfully updated to: {new_status}')
-        return redirect('missions_list')
 
-    return redirect('missions_list')
+
+
 
 def employee_profile(request, employee_id=None):
     user = None
@@ -4718,7 +4557,7 @@ from datetime import date
 
 @login_required
 def vacation_requests(request):
-    if request.user.role in ['leader', 'delivery-manager', 'ceo'] or request.user.is_superuser or request.user.is_staff:
+    if request.user.role in ['leader', 'delivery-manager', 'ceo', 'maximo-manager'] or request.user.is_superuser or request.user.is_staff:
         base_queryset = Vacation.objects.all().order_by('-date')
     else:
         base_queryset = Vacation.objects.filter(user=request.user).order_by('-date')
@@ -4783,7 +4622,7 @@ def add_vacations(request):
                 'vacation': obj,
                 'vacation_url': vacation_url              
             })
-        if obj.user.role in ['delivery-manager', 'top-manager']:
+        if obj.user.role in ['delivery-manager', 'top-manager', 'maximo-manager']:
             sent_to = "afarouk@smartsystemeg.com"
         else:
             sent_to = "semad@smartsystemeg.com" 
@@ -5151,7 +4990,7 @@ def utilization_report(request):
         start_date = min_date if min_date else (end_date - timedelta(days=365))  # fallback 1 year
 
     # Get all active employees
-    employees = CustomUser.objects.filter(is_active=True).exclude(Q(role__in=["top-manager","project-manager", "admin","ceo", "delivery-manager"]) | Q(team__title__in=["PMO"])).select_related('team').order_by('username')
+    employees = CustomUser.objects.filter(is_active=True).exclude(Q(role__in=["top-manager","project-manager", "admin","ceo", "delivery-manager", "maximo-manager"]) | Q(team__title__in=["PMO"])).select_related('team').order_by('username')
 
     employee_data = []
     for emp in employees:
@@ -5159,7 +4998,7 @@ def utilization_report(request):
         entries_qs = TimesheetEntry.objects.filter(
             user=emp,
             work_date__range=[start_date, end_date]
-        ).exclude(status='DRAFT')
+        )
 
         total_hours = entries_qs.aggregate(total=Sum('hours'))['total'] or Decimal('0.00')
         workdays = get_workdays(start_date, end_date, emp)
@@ -5201,7 +5040,7 @@ def employee_utilization_detail(request, employee_id):
     entries = TimesheetEntry.objects.filter(
         user=emp,
         work_date__range=[start_date, end_date]
-    ).exclude(status='DRAFT').select_related('project').order_by('-work_date')
+    ).select_related('project').order_by('-work_date')
 
     total_hours = entries.aggregate(total=Sum('hours'))['total'] or Decimal('0')
     workdays = get_workdays(start_date, end_date, emp)
@@ -5223,7 +5062,6 @@ def employee_utilization_detail(request, employee_id):
         'project': e.project.name,
         'task_description': e.task_description[:120] + '...' if len(e.task_description) > 120 else e.task_description,
         'hours': float(e.hours),
-        'status': e.status,
         'task_type': e.task_type,
     } for e in entries]
 
@@ -5264,7 +5102,7 @@ from weasyprint import HTML
 from collections import defaultdict
 import calendar
 
-EXCLUDED_ROLES = ['project-manager', 'top-manager', 'delivery-manager']
+EXCLUDED_ROLES = ['project-manager', 'top-manager', 'delivery-manager', 'maximo-manager']
 
 # Usernames to always exclude from this report
 EXCLUDED_USERNAMES = [

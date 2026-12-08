@@ -411,7 +411,7 @@ class _MissionFormScreenState extends State<MissionFormScreen> {
     super.dispose();
   }
 
-  Future<void> _pickEmployee(MetaData meta) async {
+  Future<void> _pickEmployee(AppMeta meta) async {
     final r = await showOptionsSheet<int>(context,
         title: 'Assign to',
         searchable: true,
@@ -428,7 +428,7 @@ class _MissionFormScreenState extends State<MissionFormScreen> {
     }
   }
 
-  Future<void> _pickProject(MetaData meta) async {
+  Future<void> _pickProject(AppMeta meta) async {
     final r = await showOptionsSheet<int>(context,
         title: 'Project (optional)',
         searchable: true,
@@ -493,7 +493,7 @@ class _MissionFormScreenState extends State<MissionFormScreen> {
     final pad = pagePadding(context);
     return Scaffold(
       appBar: AppBar(title: const Text('New mission')),
-      body: Loader<MetaData>(
+      body: Loader<AppMeta>(
         load: () => context.read<Session>().meta(),
         builder: (context, meta, _) => GestureDetector(
           onTap: () => FocusScope.of(context).unfocus(),

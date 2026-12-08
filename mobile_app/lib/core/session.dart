@@ -27,7 +27,7 @@ class Session extends ChangeNotifier {
   Capabilities caps = const Capabilities();
   String lastUsername = '';
   String? signOutReason;
-  MetaData? _meta;
+  AppMeta? _meta;
 
   String get baseUrl => api.baseUrl;
   bool get isManager => caps.isManager;
@@ -127,10 +127,10 @@ class Session extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<MetaData> meta({bool force = false}) async {
+  Future<AppMeta> meta({bool force = false}) async {
     final cached = _meta;
     if (cached != null && !force) return cached;
-    final m = MetaData.fromJson(asMap(await api.get('/meta/')));
+    final m = AppMeta.fromJson(asMap(await api.get('/meta/')));
     _meta = m;
     return m;
   }

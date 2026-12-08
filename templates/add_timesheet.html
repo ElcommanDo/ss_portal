@@ -1,7 +1,7 @@
 {% extends 'base.html' %}
 {% load static %}
 
-{% block title %}Add Timesheet Task{% endblock %}
+{% block title %}Add Timesheet{% endblock %}
 
 {% block content %}
 <style>
@@ -67,7 +67,7 @@
     .mode-container { overflow: hidden; }
 </style>
 
-<h1 class="mb-4 animate__animated animate__fadeInDown">📝 Add New Timesheet Task Entry</h1>
+<h1 class="mb-4 animate__animated animate__fadeInDown">📝 Add Timesheet</h1>
 
 {% if messages %}
 <div class="messages mb-4">
@@ -105,6 +105,24 @@
                     </select>
                 </div>
             </div>
+
+            <div class="mb-3">
+                <label for="id_title" class="form-label fw-bold">Title</label>
+                <input type="text" class="form-control" id="id_title" name="title" maxlength="200" placeholder="Short title for this entry (optional)">
+            </div>
+
+            {% if my_open_tasks %}
+            <div class="mb-4">
+                <label for="id_task" class="form-label fw-bold">Linked Task <span class="text-muted fw-normal">(optional)</span></label>
+                <select class="form-select" id="id_task" name="task">
+                    <option value="">Not linked to a specific task</option>
+                    {% for t in my_open_tasks %}
+                    <option value="{{ t.pk }}">{{ t.title|default:t.body|truncatechars:60 }} — {{ t.get_status_display }}</option>
+                    {% endfor %}
+                </select>
+                <small class="text-muted">Choose this if the work you're logging is for one of your assigned tasks.</small>
+            </div>
+            {% endif %}
 
             <div class="mb-4">
                 <label for="id_task_description" class="form-label fw-bold">Task Description</label>

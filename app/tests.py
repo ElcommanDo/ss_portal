@@ -1,3 +1,343 @@
-from django.test import TestCase
+import json
+from datetime import date, datetime, time, timedelta
 
-# Create your tests here.
+from django.core import mail
+from django.test import TestCase, override_settings
+from django.urls import reverse
+from django.utils import timezone
+
+from .api_auth import make_token
+from .models import (Assignement, CustomUser, Notification, Project, TaskActivity, Team,
+                     Timesheet, TimesheetEntry)
+from .task_utils import grouped_members, visible_employees
+
+
+@override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
+class TasksTestBase(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.tech = Team.objects.create(title="Maximo_Technical", team_lead="Tech Leader")
+        cls.func = Team.objects.create(title="Maximo_Functional", team_lead="Func Leader")
+        cls.infra = Team.objects.create(title="Infra_Team", team_lead="No Team leader")
+
+        def mk(username, role, team=None, full_name=None, **kw):
+            return CustomUser.objects.create_user(
+                username, "pw", role=role, full_name=full_name or username.title(), team=team,
+                email=f"{username}@example.com", **kw)
+
+        cls.admin = mk("admin1", "admin")
+        cls.maximo = mk("maxmgr", "maximo-manager")
+        cls.top = mk("top1", "top-manager")
+        cls.lead = mk("techlead", "leader", cls.tech, full_name="Tech Leader")
+        cls.flead = mk("funclead", "leader", cls.func, full_name="Func Leader")
+        cls.eng1 = mk("eng1", "engineer", cls.tech)
+        cls.eng2 = mk("eng2", "engineer", cls.tech)
+        cls.feng = mk("feng", "engineer", cls.func)
+        cls.loner = mk("loner", "engineer", None)
+        cls.hidden = mk("abd.mon.sh", "top-manager", None, hide_from_tasks=True)
+        cls.project = Project.objects.create(name="P1", is_public=True)
+
+    def task(self, employee, creator=None, status="Assigned", **kw):
+        end = kw.pop("end_plan_date", date.today() + timedelta(days=3))
+        return Assignement.objects.create(
+            employee=employee, created_by=creator or self.admin, title=kw.pop("title", "T"),
+            body="b", priority="medium", status=status, end_plan_date=end,
+            start_plan_date=date.today(),
+            deadline=timezone.make_aware(datetime.combine(end, time(23, 59))), **kw)
+
+
+class RoleAndVisibilityTests(TasksTestBase):
+    def test_maximo_manager_is_full_access_and_staff(self):
+        from . import views
+        self.assertTrue(views.is_admin(self.maximo))
+        self.assertTrue(views.is_top_manager(self.maximo))
+        self.assertTrue(self.maximo.is_staff)
+        self.assertIn(self.feng, visible_employees(self.maximo))
+
+    def test_leader_sees_only_own_team(self):
+        self.assertEqual(set(visible_employees(self.lead)), {self.lead, self.eng1, self.eng2})
+
+    def test_manager_sees_everyone_but_hidden(self):
+        people = set(visible_employees(self.top))
+        self.assertIn(self.feng, people)
+        self.assertIn(self.loner, people)
+        self.assertNotIn(self.hidden, people)
+
+    def test_groups_by_team_sorted_by_open_count_with_no_team_last(self):
+        self.task(self.eng2)
+        self.task(self.eng2)
+        self.task(self.eng1, status="Completed")
+        groups = grouped_members(self.admin)
+        self.assertEqual(groups[-1]["title"], "No Team")
+        tech = next(g for g in groups if g["title"] == "Maximo Technical")
+        self.assertEqual(tech["members"][0]["id"], self.eng2.id)
+        self.assertEqual(tech["members"][0]["open_tasks"], 2)
+        self.assertNotIn(self.hidden.id, {m["id"] for g in groups for m in g["members"]})
+
+
+class TaskPagesTests(TasksTestBase):
+    def test_tasks_page_renders_for_leader_scoped(self):
+        self.task(self.eng1, creator=self.lead)
+        self.client.force_login(self.lead)
+        r = self.client.get(reverse("missions_list"))
+        self.assertEqual(r.status_code, 200)
+        names = {m["name"] for g in r.context["member_groups"] for m in g["members"]}
+        self.assertIn("Eng1", names)
+        self.assertNotIn("Feng", names)
+        self.assertContains(r, "Planned Finish")
+        self.assertContains(r, "Created By")
+
+    def test_tasks_page_for_engineer(self):
+        self.task(self.eng1)
+        self.client.force_login(self.eng1)
+        r = self.client.get(reverse("missions_list"))
+        self.assertEqual(r.status_code, 200)
+        self.assertFalse(r.context["is_task_manager"])
+
+    def test_tasks_page_member_filter(self):
+        self.task(self.eng1, creator=self.top, title="by top")
+        self.client.force_login(self.lead)
+        r = self.client.get(reverse("missions_list"), {"employee": self.eng1.id})
+        self.assertContains(r, "by top")
+        r = self.client.get(reverse("missions_list"), {"employee": self.feng.id})
+        self.assertIsNone(r.context["selected_employee"])
+
+    def test_task_detail_lists_team_timesheet_entries(self):
+        t = self.task(self.eng1, creator=self.lead)
+        ts = Timesheet.objects.create(user=self.eng2, date=date.today())
+        TimesheetEntry.objects.create(user=self.eng2, project=self.project, task=t, task_description="did x",
+                                      hours=3, work_date=date.today(), time_sheet=ts, title="part 1")
+        self.client.force_login(self.lead)
+        r = self.client.get(reverse("task_detail", args=[t.id]))
+        self.assertEqual(r.status_code, 200)
+        self.assertContains(r, "did x")
+        self.assertEqual(r.context["entries_count"], 1)
+        self.assertContains(r, "Created By")
+
+    def test_task_detail_forbidden_for_other_team_leader(self):
+        t = self.task(self.eng1)
+        self.client.force_login(self.flead)
+        r = self.client.get(reverse("task_detail", args=[t.id]))
+        self.assertRedirects(r, reverse("missions_list"), fetch_redirect_response=False)
+
+    def test_quick_add_without_employee_routes_to_team_leader(self):
+        self.client.force_login(self.admin)
+        r = self.client.post(reverse("missions_list"), {
+            "team": self.tech.id, "title": "Team job", "body": "do", "priority": "high",
+            "start_plan_date": date.today().isoformat(), "end_plan_date": date.today().isoformat(),
+        })
+        self.assertEqual(r.status_code, 302)
+        t = Assignement.objects.get(title="Team job")
+        self.assertEqual(t.employee, self.lead)
+        self.assertEqual(t.team, self.tech)
+        self.assertEqual(t.created_by, self.admin)
+        self.assertTrue(Notification.objects.filter(recipient=self.lead, task=t).exists())
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, [self.lead.email])
+
+    def test_quick_add_to_team_without_leader_fails(self):
+        self.client.force_login(self.admin)
+        self.client.post(reverse("missions_list"), {"team": self.infra.id, "title": "X", "end_plan_date": "2026-12-20"})
+        self.assertFalse(Assignement.objects.filter(title="X").exists())
+
+    def test_leader_cannot_assign_outside_team(self):
+        self.client.force_login(self.lead)
+        self.client.post(reverse("missions_list"), {"employee": self.feng.id, "title": "Nope", "end_plan_date": "2026-12-20"})
+        self.assertFalse(Assignement.objects.filter(title="Nope").exists())
+
+    def test_task_sheet_rows_employee_and_team(self):
+        self.client.force_login(self.admin)
+        payload = [
+            {"employee_ids": [self.eng1.id, self.eng2.id], "title": "Row A", "start_plan_date": "2026-12-10",
+             "end_plan_date": "2026-12-12"},
+            {"employee_ids": [], "team_id": self.func.id, "title": "Row B"},
+            {"employee_ids": [self.hidden.id], "title": "Hidden row"},
+        ]
+        self.client.post(reverse("task_sheet_create"), {"payload": json.dumps(payload)})
+        self.assertEqual(Assignement.objects.filter(title="Row A").count(), 2)
+        self.assertEqual(Assignement.objects.get(title="Row B").employee, self.flead)
+        self.assertFalse(Assignement.objects.filter(title="Hidden row").exists())
+        self.assertEqual(Assignement.objects.get(title="Row A", employee=self.eng1).end_plan_date, date(2026, 12, 12))
+
+    def test_task_sheet_page_renders(self):
+        self.client.force_login(self.lead)
+        r = self.client.get(reverse("task_sheet_create"))
+        self.assertEqual(r.status_code, 200)
+        self.assertContains(r, "Planned Start")
+        self.assertContains(r, "Planned Finish")
+        self.assertNotContains(r, "Start Plan")
+
+
+class RescheduleReopenTests(TasksTestBase):
+    def test_assignee_can_reschedule_own_task_and_creator_notified(self):
+        t = self.task(self.eng1, creator=self.lead)
+        self.client.force_login(self.eng1)
+        self.client.post(reverse("task_reschedule", args=[t.id]), {"end_plan_date": "2026-12-30", "reason": "blocked"})
+        t.refresh_from_db()
+        self.assertEqual(t.end_plan_date, date(2026, 12, 30))
+        self.assertEqual(timezone.localtime(t.deadline).date(), date(2026, 12, 30))
+        self.assertTrue(Notification.objects.filter(recipient=self.lead, task=t).exists())
+        self.assertTrue(TaskActivity.objects.filter(task=t, kind="reschedule", message="blocked").exists())
+
+    def test_leader_can_reschedule_team_members_task(self):
+        t = self.task(self.eng1, creator=self.admin)
+        self.client.force_login(self.lead)
+        r = self.client.post(reverse("task_reschedule", args=[t.id]), {"end_plan_date": "2026-12-25", "format": "json"})
+        self.assertTrue(r.json()["ok"])
+        self.assertTrue(Notification.objects.filter(recipient=self.eng1, task=t).exists())
+
+    def test_other_engineer_cannot_reschedule(self):
+        t = self.task(self.eng1)
+        self.client.force_login(self.eng2)
+        r = self.client.post(reverse("task_reschedule", args=[t.id]), {"end_plan_date": "2026-12-25", "format": "json"})
+        self.assertEqual(r.status_code, 403)
+
+    def test_reopen_completed_task_with_feedback_emails_and_notifies(self):
+        t = self.task(self.eng1, creator=self.lead, status="Completed", actual_end_date=date.today())
+        self.client.force_login(self.lead)
+        self.client.post(reverse("task_reopen", args=[t.id]), {"feedback": "Fix the report totals"})
+        t.refresh_from_db()
+        self.assertEqual(t.status, "Reopened")
+        self.assertIsNone(t.actual_end_date)
+        n = Notification.objects.get(recipient=self.eng1, task=t)
+        self.assertIn("Fix the report totals", n.message)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, [self.eng1.email])
+        self.assertIn("Fix the report totals", mail.outbox[0].alternatives[0][0])
+
+    def test_reopen_requires_feedback_and_completed(self):
+        t = self.task(self.eng1, creator=self.lead, status="InProgress")
+        self.client.force_login(self.lead)
+        self.client.post(reverse("task_reopen", args=[t.id]), {"feedback": "x"})
+        t.refresh_from_db()
+        self.assertEqual(t.status, "InProgress")
+        t.status = "Completed"
+        t.save()
+        self.client.post(reverse("task_reopen", args=[t.id]), {"feedback": "  "})
+        t.refresh_from_db()
+        self.assertEqual(t.status, "Completed")
+
+    def test_assignee_cannot_reopen(self):
+        t = self.task(self.eng1, status="Completed")
+        self.client.force_login(self.eng1)
+        self.client.post(reverse("task_reopen", args=[t.id]), {"feedback": "x"})
+        t.refresh_from_db()
+        self.assertEqual(t.status, "Completed")
+
+    def test_reopened_task_can_be_started_and_completed_again(self):
+        t = self.task(self.eng1, status="Reopened")
+        self.client.force_login(self.eng1)
+        self.client.post(reverse("mission_update", args=[t.id]), {"status": "InProgress"})
+        self.client.post(reverse("mission_update", args=[t.id]), {"status": "Completed"})
+        t.refresh_from_db()
+        self.assertEqual(t.status, "Completed")
+        self.assertIsNotNone(t.actual_end_date)
+
+    def test_leader_distributes_team_task_only_within_team(self):
+        t = self.task(self.lead, team=self.tech)
+        self.client.force_login(self.lead)
+        self.client.post(reverse("task_transfer", args=[t.id]), {"new_employee": self.eng2.id})
+        t.refresh_from_db()
+        self.assertEqual(t.employee, self.eng2)
+        t2 = self.task(self.lead)
+        self.client.post(reverse("task_transfer", args=[t2.id]), {"new_employee": self.feng.id})
+        t2.refresh_from_db()
+        self.assertEqual(t2.employee, self.lead)
+
+    def test_supervisor_edit_from_tasks_page(self):
+        t = self.task(self.eng1, creator=self.lead)
+        self.client.force_login(self.lead)
+        self.client.post(reverse("mission_update", args=[t.id]), {"body": "new body", "priority": "high",
+                                                                   "employee": self.eng2.id})
+        t.refresh_from_db()
+        self.assertEqual((t.body, t.priority, t.employee), ("new body", "high", self.eng2))
+
+    def test_notification_bell_open_marks_read(self):
+        t = self.task(self.eng1)
+        n = Notification.objects.create(recipient=self.eng1, title="hello bell",
+                                        url=reverse("task_detail", args=[t.id]))
+        self.client.force_login(self.eng1)
+        self.assertContains(self.client.get(reverse("missions_list")), "hello bell")
+        r = self.client.get(reverse("notification_open", args=[n.id]))
+        self.assertRedirects(r, reverse("task_detail", args=[t.id]), fetch_redirect_response=False)
+        n.refresh_from_db()
+        self.assertTrue(n.is_read)
+
+
+class TimesheetWithoutStatusTests(TasksTestBase):
+    def test_entry_has_no_status_field(self):
+        self.assertNotIn("status", [f.name for f in TimesheetEntry._meta.get_fields()])
+
+    def test_add_timesheet_and_lists_and_reports_work(self):
+        self.client.force_login(self.eng1)
+        self.client.post(reverse("add_timesheet"), {
+            "project": self.project.id, "task_description": "work", "task_type": "Delivery",
+            "work_date_logged": date.today().isoformat(), "start_time": "09:00", "end_time": "11:00",
+        })
+        entry = TimesheetEntry.objects.get(user=self.eng1)
+        self.assertEqual(entry.hours, 2)
+        self.assertEqual(self.client.get(reverse("user_timesheets")).status_code, 200)
+        self.assertEqual(self.client.get(reverse("my_timesheet_entries", args=[entry.time_sheet_id])).status_code, 200)
+        self.client.force_login(self.admin)
+        for name, args, params in [
+            ("timesheet", [], {}), ("home", [], {}), ("export_csv", [], {}),
+            ("project_timesheets", [self.project.id], {}),
+            ("timesheet_detail_entries", [entry.time_sheet_id], {}),
+            ("reports_status_compliance", [], {}),
+            ("reports_employee_activity", [], {"user_pk": self.eng1.id}),
+            ("utilization_report", [], {}),
+            ("employee_utilization_detail", [self.eng1.id],
+             {"start_date": date.today().replace(day=1).isoformat(), "end_date": date.today().isoformat()}),
+        ]:
+            r = self.client.get(reverse(name, args=args), params)
+            self.assertEqual(r.status_code, 200, name)
+
+
+class ApiTests(TasksTestBase):
+    def api(self, user, method, path, data=None):
+        h = {"HTTP_AUTHORIZATION": f"Token {make_token(user)}"}
+        if method == "get":
+            return self.client.get(f"/api/v1/{path}", data or {}, **h)
+        return self.client.post(f"/api/v1/{path}", json.dumps(data or {}), content_type="application/json", **h)
+
+    def test_api_status_mapping_and_detail(self):
+        t = self.task(self.eng1, creator=self.lead)
+        r = self.api(self.eng1, "post", f"missions/{t.id}/status/", {"status": "in_progress"})
+        self.assertEqual(r.status_code, 200, r.content)
+        t.refresh_from_db()
+        self.assertEqual(t.status, "InProgress")
+        r = self.api(self.lead, "get", f"missions/{t.id}/")
+        self.assertEqual(r.json()["status"], "in_progress")
+        self.assertIn("timesheet_entries", r.json())
+        self.assertEqual(r.json()["created_by"]["id"], self.lead.id)
+
+    def test_api_reopen_reschedule_notifications(self):
+        t = self.task(self.eng1, creator=self.lead, status="Completed")
+        r = self.api(self.lead, "post", f"missions/{t.id}/reopen/", {"feedback": "redo"})
+        self.assertEqual(r.status_code, 200, r.content)
+        r = self.api(self.eng1, "post", f"missions/{t.id}/reschedule/", {"planned_finish": "2026-12-31"})
+        self.assertEqual(r.status_code, 200, r.content)
+        r = self.api(self.eng1, "get", "notifications/")
+        self.assertEqual(r.json()["unread_count"], 1)
+        nid = r.json()["results"][0]["id"]
+        self.api(self.eng1, "post", f"notifications/{nid}/read/")
+        self.assertEqual(self.api(self.eng1, "get", "notifications/").json()["unread_count"], 0)
+
+    def test_api_create_to_team_and_people(self):
+        r = self.api(self.admin, "post", "missions/", {"team": self.tech.id, "title": "api team",
+                                                         "planned_finish": "2026-12-20"})
+        self.assertEqual(r.status_code, 201, r.content)
+        self.assertEqual(Assignement.objects.get(title="api team").employee, self.lead)
+        r = self.api(self.lead, "get", "missions/people/")
+        ids = {m["id"] for g in r.json()["groups"] for m in g["members"]}
+        self.assertEqual(ids, {self.lead.id, self.eng1.id, self.eng2.id})
+
+    def test_api_timesheets_have_no_status(self):
+        ts = Timesheet.objects.create(user=self.eng1, date=date.today())
+        TimesheetEntry.objects.create(user=self.eng1, project=self.project, task_description="d", hours=1,
+                                      work_date=date.today(), time_sheet=ts)
+        r = self.api(self.eng1, "get", "my/timesheets/")
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertNotIn("summary_status", r.json()["results"][0])
+        r = self.api(self.eng1, "get", f"timesheets/{ts.id}/entries/")
+        self.assertEqual(r.status_code, 200, r.content)

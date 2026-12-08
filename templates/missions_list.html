@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% load static %}
 
-{% block title %}Missions & Tasks{% endblock %}
+{% block title %}Tasks{% endblock %}
 
 {% block content %}
 <style>
@@ -12,68 +12,53 @@
         --cmd-danger: #ef4444;
         --cmd-warning: #f59e0b;
     }
-
-    /* Message Styles */
-    .custom-alert {
-        border-radius: 16px;
-        background: white;
-        padding: 1.25rem;
-        border: none;
-        border-left: 6px solid var(--cmd-accent);
-    }
+    .custom-alert { border-radius: 16px; background: white; padding: 1.25rem; border: none; border-left: 6px solid var(--cmd-accent); }
     .alert-success { border-left-color: var(--cmd-success); }
     .alert-danger, .alert-error { border-left-color: var(--cmd-danger); }
     .alert-warning { border-left-color: var(--cmd-warning); }
 
-    /* Modal Styling */
     .modal-content { border: none; border-radius: 24px; overflow: hidden; box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.5); }
-    .modal-header-custom { background: var(--cmd-dark); padding: 2rem; color: white; text-align: center; border: none; position: relative; }
-    .modal-header-custom .btn-close-white { position: absolute; top: 1.5rem; right: 1.5rem; }
-
-    /* Form Elements */
+    .modal-header-custom { background: var(--cmd-dark); padding: 1.6rem 2rem; color: white; text-align: center; border: none; position: relative; }
+    .modal-header-custom .btn-close-white { position: absolute; top: 1.2rem; right: 1.2rem; }
     .form-label { font-size: 0.75rem; font-weight: 700; text-transform: uppercase; letter-spacing: 1px; color: #64748b; }
-    .form-control, .form-select { border: 2px solid #e2e8f0; padding: 0.75rem 1rem; border-radius: 12px; background-color: #f8fafc; transition: all 0.3s ease; }
+    .form-control, .form-select { border: 2px solid #e2e8f0; padding: 0.7rem 1rem; border-radius: 12px; background-color: #f8fafc; transition: all 0.3s ease; }
     .form-control:focus, .form-select:focus { border-color: var(--cmd-accent); box-shadow: 0 0 0 4px rgba(59, 130, 246, 0.1); background-color: white; }
 
-    /* Priority Buttons */
     .priority-group { display: flex; gap: 10px; }
     .priority-btn { flex: 1; border-radius: 10px; font-weight: 600; padding: 8px; transition: 0.3s; text-align: center; }
     .btn-check:checked + .btn-outline-danger { background-color: var(--cmd-danger) !important; color: white; }
     .btn-check:checked + .btn-outline-warning { background-color: var(--cmd-warning) !important; color: white; }
     .btn-check:checked + .btn-outline-primary { background-color: var(--cmd-accent) !important; color: white; }
 
-    /* Launch Button & Rocket */
     .btn-launch { background: var(--cmd-accent); border: none; padding: 1rem; border-radius: 14px; font-weight: 800; color: white; transition: all 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275); }
-    .btn-launch:hover { background: #1d4ed8; transform: translateY(-2px); }
-    #rocket-icon { transition: transform 0.8s ease-in; }
-    .fly-away { transform: translateY(-100vh) translateX(50vw) rotate(45deg); opacity: 0; }
+    .btn-launch:hover { background: #1d4ed8; transform: translateY(-2px); color: #fff; }
 
-    /* Pagination Styling */
-    .pagination-container { display: flex; justify-content: center; padding: 24px 0; background: #f8fafc; border-bottom-left-radius: 20px; border-bottom-right-radius: 20px; }
+    .pagination-container { display: flex; justify-content: center; padding: 24px 0; background: #f8fafc; }
     .mag-pagination { display: flex; gap: 10px; align-items: center; }
     .mag-page-link { width: 42px; height: 42px; display: flex; align-items: center; justify-content: center; border-radius: 12px; background: white; color: var(--cmd-dark); text-decoration: none; font-weight: 700; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1); transition: all 0.3s cubic-bezier(0.34, 1.56, 0.64, 1); border: 1px solid #e2e8f0; }
-    .mag-page-link:hover { transform: translateY(-5px); background: var(--cmd-accent); color: white; box-shadow: 0 10px 15px -3px rgba(59, 130, 246, 0.3); }
+    .mag-page-link:hover { transform: translateY(-5px); background: var(--cmd-accent); color: white; }
     .mag-page-link.active { background: var(--cmd-dark); color: white; border-color: var(--cmd-dark); }
 
-    /* Row Animation */
     @keyframes slideInUp { from { opacity: 0; transform: translateY(20px); } to { opacity: 1; transform: translateY(0); } }
-    .mission-row { animation: slideInUp 0.5s ease backwards; }
-    .mission-row:nth-child(1) { animation-delay: 0.1s; }
-    .mission-row:nth-child(2) { animation-delay: 0.15s; }
-    .mission-row:nth-child(3) { animation-delay: 0.2s; }
+    .mission-row { animation: slideInUp 0.45s ease backwards; }
+    .badge-overdue-static { background-color: var(--cmd-danger) !important; color: #fff; letter-spacing: 0.5px; }
+    .desc-hover { cursor: help; text-decoration: underline dotted; text-decoration-color: #cbd5e1; }
+    .task-link { color: var(--cmd-dark); text-decoration: none; }
+    .task-link:hover { color: var(--cmd-accent); text-decoration: underline; }
+    .meta { font-size: .72rem; color: #94a3b8; }
 
-    /* Reminder Button */
-    .reminder-btn {
-        background: white !important;
-        border: 1px solid #e2e8f0 !important;
-        color: var(--cmd-warning) !important;
-        transition: all 0.2s ease;
-    }
-    .reminder-btn:hover {
-        background: #fefce8 !important;
-        border-color: var(--cmd-warning) !important;
-        transform: scale(1.05);
-    }
+    /* Team members panel */
+    .members-card { border-radius: 20px; }
+    .team-group { border: 1px solid #e2e8f0; border-radius: 16px; margin-bottom: .75rem; overflow: hidden; background: #fff; }
+    .team-group-head { display: flex; align-items: center; justify-content: space-between; padding: .7rem 1rem; background: #f8fafc; cursor: pointer; user-select: none; }
+    .team-group-head .chev { transition: transform .25s ease; }
+    .team-group-head.collapsed .chev { transform: rotate(-90deg); }
+    .member-row { display: flex; align-items: center; justify-content: space-between; padding: .5rem 1rem; border-top: 1px solid #f1f5f9; text-decoration: none; color: inherit; transition: background .15s; }
+    .member-row:hover { background: #eff6ff; }
+    .member-row.active { background: #dbeafe; font-weight: 700; }
+    .rank { width: 22px; color: #94a3b8; font-size: .75rem; }
+    .assign-pick { border: 2px dashed #cbd5e1; border-radius: 12px; background: #f8fafc; padding: .7rem 1rem; text-align: left; width: 100%; color: #475569; transition: all .2s; }
+    .assign-pick:hover { border-color: var(--cmd-accent); background: #eff6ff; }
 </style>
 
 <div class="pt-4">
@@ -81,341 +66,300 @@
     <div class="messages-hook mb-4">
         {% for message in messages %}
         <div class="alert alert-{{ message.tags }} alert-dismissible fade show custom-alert shadow-sm animate__animated animate__fadeInDown" role="alert">
-            <div class="d-flex align-items-center">
-                {% if message.tags == 'success' %}
-                    <i class="fas fa-check-circle me-3 fa-lg text-success"></i>
-                {% elif message.tags == 'error' or message.tags == 'danger' %}
-                    <i class="fas fa-exclamation-triangle me-3 fa-lg text-danger"></i>
-                {% else %}
-                    <i class="fas fa-info-circle me-3 fa-lg text-info"></i>
-                {% endif %}
-                <div class="fw-bold text-dark">{{ message }}</div>
-            </div>
+            <div class="fw-bold text-dark">{{ message }}</div>
             <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
         </div>
         {% endfor %}
     </div>
     {% endif %}
 
-    <div class="d-flex justify-content-between align-items-center mb-4">
-        <h1 class="h2 fw-bold mb-0">Missions and Tasks</h1>
-        <button class="btn btn-primary rounded-pill px-4 shadow-sm" data-bs-toggle="modal" data-bs-target="#addMissionModal">
-            <i class="fas fa-paper-plane me-2"></i> Dispatch Mission
-        </button>
-      
+    <div class="d-flex justify-content-between align-items-center mb-4 flex-wrap gap-2">
+        <h1 class="h2 fw-bold mb-0"><i class="fas fa-list-check me-2"></i>Tasks</h1>
+        {% if is_task_manager %}
+        <div class="d-flex gap-2">
+            <a href="{% url 'task_sheet_create' %}" class="btn btn-dark rounded-pill px-4 shadow-sm">
+                <i class="fas fa-table me-2"></i> New Task Sheet
+            </a>
+            <button class="btn btn-primary rounded-pill px-4 shadow-sm" data-bs-toggle="modal" data-bs-target="#addMissionModal">
+                <i class="fas fa-plus me-2"></i> Quick Add Task
+            </button>
+        </div>
+        {% endif %}
     </div>
 
-    {# Authorized Filter and Created Table #}
-    {% if request.user.role in 'admin,top-manager,delivery-manager,ceo,leader' or request.user.is_superuser %}
-        {% if employees %}
-        <div class="card border-0 shadow-sm mb-4" style="border-radius: 15px;">
-            <div class="card-body p-3">
-                <form method="get" class="row g-3 align-items-end">
-                    <div class="col-md-4">
-                        <label for="employee_filter" class="form-label mb-1">Filter by Employee</label>
-                        <select class="form-select border-0 bg-light" id="employee_filter" name="employee">
-                            <option value="">All Operatives</option>
-                            {% for emp in employees %}
-                                <option value="{{ emp.id }}" {% if request.GET.employee == emp.id|stringformat:"s" %}selected{% endif %}>{{ emp.username }}</option>
-                            {% endfor %}
-                        </select>
+    <div class="row g-4">
+        {% if is_task_manager %}
+        {# ---------------- TEAM MEMBERS (grouped by team, sorted by open tasks) ---------------- #}
+        <div class="col-xl-3 col-lg-4">
+            <div class="card members-card border-0 shadow-sm">
+                <div class="card-body p-3">
+                    <div class="d-flex justify-content-between align-items-center mb-2">
+                        <h6 class="fw-bold mb-0"><i class="fas fa-users me-2 text-primary"></i>Team Members</h6>
+                        <span class="small text-muted">open tasks</span>
                     </div>
-                    <div class="col-md-2">
-                        <button type="submit" class="btn btn-dark w-100">Apply Filter</button>
+                    <input type="search" id="memberSearch" class="form-control form-control-sm mb-2" placeholder="Search members...">
+                    <div class="d-flex gap-2 mb-3">
+                        <button type="button" class="btn btn-sm btn-outline-secondary flex-fill" id="expandAll"><i class="fas fa-angles-down me-1"></i>Show all</button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary flex-fill" id="collapseAll"><i class="fas fa-angles-up me-1"></i>Hide all</button>
                     </div>
-                    {% if request.GET.employee %}
-                    <div class="col-md-1">
-                        <a href="?" class="btn btn-link text-muted small">Clear</a>
-                    </div>
+                    {% if selected_employee %}
+                    <a href="?" class="btn btn-sm btn-light w-100 mb-3"><i class="fas fa-xmark me-1"></i>Clear filter ({{ selected_employee.full_name }})</a>
                     {% endif %}
-                </form>
+
+                    {% for group in member_groups %}
+                    <div class="team-group" data-group>
+                        <div class="team-group-head" data-bs-toggle="collapse" data-bs-target="#grp-{{ group.key }}" aria-expanded="true">
+                            <span class="fw-bold small"><i class="fas fa-chevron-down chev me-2"></i>{{ group.title }}</span>
+                            <span>
+                                <span class="badge bg-light text-dark border" title="Members">{{ group.members|length }}</span>
+                                <span class="badge {% if group.open_total %}bg-warning text-dark{% else %}bg-success{% endif %}" title="Open tasks in this team">{{ group.open_total }}</span>
+                            </span>
+                        </div>
+                        <div class="collapse show team-collapse" id="grp-{{ group.key }}">
+                            {% for m in group.members %}
+                            <a href="?employee={{ m.id }}" class="member-row {% if selected_employee and selected_employee.id == m.id %}active{% endif %}" data-member="{{ m.name|lower }} {{ m.username|lower }}">
+                                <span class="d-flex align-items-center">
+                                    <span class="rank">{{ forloop.counter }}</span>
+                                    <span class="small">{{ m.name }}</span>
+                                </span>
+                                <span class="badge rounded-pill {% if m.open_tasks > 0 %}bg-warning text-dark{% else %}bg-success{% endif %}">{{ m.open_tasks }}</span>
+                            </a>
+                            {% endfor %}
+                        </div>
+                    </div>
+                    {% empty %}
+                    <p class="text-muted small mb-0">No team members to show.</p>
+                    {% endfor %}
+                </div>
             </div>
         </div>
         {% endif %}
 
-        <div class="card border-0 shadow-sm mb-5" style="border-radius: 20px; overflow: hidden;">
-            <div class="card-header bg-white py-3 border-0">
-                <h5 class="mb-0 fw-bold text-primary"><i class="fas fa-tasks me-2"></i>Missions Created by Me</h5>
-            </div>
-            <div class="card-body p-0">
-                {% if created_tasks_by_me %}
-                <div class="table-responsive">
-                    <table class="table align-middle mb-0">
-                        <thead class="table-light">
-                            <tr>
-                                <th class="ps-4">Type</th>
-                                <th>Description</th>
-                                <th>Priority</th>
-                                <th>Assigned To</th>
-                                <th>Status</th>
-                                <th>Deadline</th>
-                                <th class="text-end pe-4">Actions</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {% for task in created_tasks_by_me %}
-                            <tr class="mission-row">
-                                <td class="ps-4">
-                                    <span class="badge rounded-pill {% if task.is_task %}bg-secondary{% else %}bg-dark{% endif %}">
-                                        {% if task.is_task %}Task{% else %}Mission{% endif %}
-                                    </span>
-                                </td>
-                                <td class="small">{{ task.body|truncatewords:10 }}</td>
-                                <td>
-                                    <span class="text-uppercase fw-bold small {% if task.priority|lower == 'high' %}text-danger{% elif task.priority|lower == 'medium' %}text-warning{% else %}text-info{% endif %}">
-                                        {{ task.priority }}
-                                    </span>
-                                </td>
-                                <td><div class="d-flex align-items-center"><i class="fas fa-user-circle me-2 text-muted"></i>{{ task.employee.username }}</div></td>
-                                <td>
-                                    {% if task.deadline < now and task.status != 'completed' %}
-                                        <span class="badge bg-danger animate__animated animate__pulse animate__infinite">LATE</span>
-                                    {% else %}
-                                        <span class="badge {% if task.status == 'pending' %}bg-warning{% elif task.status == 'in_progress' %}bg-info{% else %}bg-success{% endif %}">
-                                            {{ task.status|title }}
-                                        </span>
-                                    {% endif %}
-                                </td>
-                                <td class="small">{{ task.deadline|date:"Y-m-d H:i" }}</td>
-                                <td class="text-end pe-4">
-                                    <div class="btn-group">
-                                        <button class="btn btn-sm text-primary" onclick="openUpdateModal('{{ task.id }}', '{{ task.body|escapejs }}', '{{ task.employee.id }}', '{{ task.deadline|date:'Y-m-d\TH:i' }}', '{{ task.status }}', '{{ task.priority }}', true)">
-                                            <i class="fas fa-edit"></i>
-                                        </button>
-                                        <!-- NEW ALARM / REMINDER BUTTON -->
-                                          {% if task.deadline < now and task.status != 'completed' %}
-                                   
-                                        <button class="btn btn-sm reminder-btn" onclick="sendReminder('{{ task.id }}')" title="Send Reminder">
-                                            <i class="fas fa-bell"></i>
-                                        </button>
-
-                                        {%endif%}
-                                    </div>
-                                </td>
-                            </tr>
-                            {% endfor %}
-                        </tbody>
-                    </table>
+        <div class="{% if is_task_manager %}col-xl-9 col-lg-8{% else %}col-12{% endif %}">
+            {% if is_task_manager %}
+            {# ---------------- CREATED BY ME / SELECTED MEMBER ---------------- #}
+            <div class="card border-0 shadow-sm mb-5" style="border-radius: 20px; overflow: hidden;">
+                <div class="card-header bg-white py-3 border-0 d-flex justify-content-between align-items-center flex-wrap gap-2">
+                    <h5 class="mb-0 fw-bold text-primary">
+                        <i class="fas fa-tasks me-2"></i>
+                        {% if selected_employee %}Tasks of {{ selected_employee.full_name }}{% else %}Tasks Created by Me{% endif %}
+                    </h5>
+                    <form method="get" class="d-flex gap-2">
+                        {% if selected_employee %}<input type="hidden" name="employee" value="{{ selected_employee.id }}">{% endif %}
+                        <select name="status" class="form-select form-select-sm" onchange="this.form.submit()" style="padding:.35rem .8rem;" aria-label="Filter by status">
+                            <option value="" {% if not status_filter %}selected{% endif %}>All statuses</option>
+                            <option value="open" {% if status_filter == 'open' %}selected{% endif %}>Open only</option>
+                            <option value="Assigned" {% if status_filter == 'Assigned' %}selected{% endif %}>Assigned</option>
+                            <option value="InProgress" {% if status_filter == 'InProgress' %}selected{% endif %}>In Progress</option>
+                            <option value="Reopened" {% if status_filter == 'Reopened' %}selected{% endif %}>Reopened</option>
+                            <option value="Completed" {% if status_filter == 'Completed' %}selected{% endif %}>Completed</option>
+                            <option value="Closed" {% if status_filter == 'Closed' %}selected{% endif %}>Closed</option>
+                        </select>
+                    </form>
                 </div>
-                
-                {% if created_tasks_by_me.has_other_pages %}
-                <div class="pagination-container">
-                    <nav class="mag-pagination">
-                        {% if created_tasks_by_me.has_previous %}
-                            <a href="?p_created={{ created_tasks_by_me.previous_page_number }}&p_assigned={{ assigned_tasks_to_me.number }}&employee={{ request.GET.employee|default:'' }}" class="mag-page-link"><i class="fas fa-chevron-left"></i></a>
-                        {% endif %}
-                        {% for num in created_tasks_by_me.paginator.page_range %}
-                            {% if created_tasks_by_me.number == num %}
-                                <span class="mag-page-link active">{{ num }}</span>
-                            {% elif num > created_tasks_by_me.number|add:'-3' and num < created_tasks_by_me.number|add:'3' %}
-                                <a href="?p_created={{ num }}&p_assigned={{ assigned_tasks_to_me.number }}&employee={{ request.GET.employee|default:'' }}" class="mag-page-link">{{ num }}</a>
+                <div class="card-body p-0">
+                    {% if created_tasks_by_me %}
+                    <div class="table-responsive">
+                        <table class="table align-middle mb-0">
+                            <thead class="table-light">
+                                <tr>
+                                    <th class="ps-4">Title</th>
+                                    <th>Assigned To</th>
+                                    <th>Created By</th>
+                                    <th>Planned Start</th>
+                                    <th>Planned Finish</th>
+                                    <th>Status</th>
+                                    <th class="text-end pe-4">Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {% for task in created_tasks_by_me %}
+                                {% include "partials/task_row.html" with mode="supervisor" %}
+                                {% endfor %}
+                            </tbody>
+                        </table>
+                    </div>
+                    {% if created_tasks_by_me.has_other_pages %}
+                    <div class="pagination-container">
+                        <nav class="mag-pagination">
+                            {% if created_tasks_by_me.has_previous %}
+                                <a href="?p_created={{ created_tasks_by_me.previous_page_number }}&p_assigned={{ assigned_tasks_to_me.number }}&employee={{ request.GET.employee|default:'' }}&status={{ status_filter }}" class="mag-page-link"><i class="fas fa-chevron-left"></i></a>
                             {% endif %}
-                        {% endfor %}
-                        {% if created_tasks_by_me.has_next %}
-                            <a href="?p_created={{ created_tasks_by_me.next_page_number }}&p_assigned={{ assigned_tasks_to_me.number }}&employee={{ request.GET.employee|default:'' }}" class="mag-page-link"><i class="fas fa-chevron-right"></i></a>
-                        {% endif %}
-                    </nav>
-                </div>
-                {% endif %}
-                {% else %}
-                <p class="text-center py-5 text-muted">No created missions found.</p>
-                {% endif %}
-            </div>
-        </div>
-    {% endif %}
-
-    {# ASSIGNED TO ME TABLE #}
-    <div class="card border-0 shadow-sm mb-5" style="border-radius: 20px; overflow: hidden;">
-        <div class="card-header bg-white py-3 border-0">
-            <h5 class="mb-0 fw-bold text-success"><i class="fas fa-inbox me-2"></i>Assigned to Me</h5>
-        </div>
-        <div class="card-body p-0">
-            {% if assigned_tasks_to_me %}
-            <div class="table-responsive">
-                <table class="table align-middle mb-0">
-                    <thead class="table-light">
-                        <tr>
-                            <th class="ps-4">Type</th>
-                            <th>Description</th>
-                            <th>Priority</th>
-                            <th>Created By</th>
-                            <th>Status</th>
-                            <th>Deadline</th>
-                            <th class="text-end pe-4">Actions</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {% for task in assigned_tasks_to_me %}
-                        <tr class="mission-row">
-                            <td class="ps-4"><span class="badge rounded-pill bg-light text-dark border">{% if task.is_task %}Task{% else %}Mission{% endif %}</span></td>
-                            <td class="small">{{ task.body|truncatewords:15 }}</td>
-                            <td class="fw-bold small">{{ task.priority|title }}</td>
-                            <td>{{ task.created_by.username }}</td>
-                            <td>
-                                {% if task.deadline < now and task.status != 'completed' %}
-                                    <span class="badge bg-danger animate__animated animate__headShake animate__infinite">OVERDUE</span>
-                                {% else %}
-                                    <span class="badge {% if task.status == 'pending' %}bg-warning text-dark{% elif task.status == 'in_progress' %}bg-info{% else %}bg-success{% endif %}">
-                                        {{ task.status|title }}
-                                    </span>
+                            {% for num in created_tasks_by_me.paginator.page_range %}
+                                {% if created_tasks_by_me.number == num %}
+                                    <span class="mag-page-link active">{{ num }}</span>
+                                {% elif num > created_tasks_by_me.number|add:'-3' and num < created_tasks_by_me.number|add:'3' %}
+                                    <a href="?p_created={{ num }}&p_assigned={{ assigned_tasks_to_me.number }}&employee={{ request.GET.employee|default:'' }}&status={{ status_filter }}" class="mag-page-link">{{ num }}</a>
                                 {% endif %}
-                            </td>
-                            <td class="small">{{ task.deadline|date:"Y-m-d H:i" }}</td>
-                            <td class="text-end pe-4">
-                                <div class="btn-group">
-                                    <button class="btn btn-sm btn-primary rounded-pill px-3" onclick="openUpdateModal('{{ task.id }}', '{{ task.body|escapejs }}', '{{ task.employee.id }}', '{{ task.deadline|date:'Y-m-d\TH:i' }}', '{{ task.status }}', '{{ task.priority }}', false)">Update</button>
-                                   
-                                </div>
-                            </td>
-                        </tr>
-                        {% endfor %}
-                    </tbody>
-                </table>
+                            {% endfor %}
+                            {% if created_tasks_by_me.has_next %}
+                                <a href="?p_created={{ created_tasks_by_me.next_page_number }}&p_assigned={{ assigned_tasks_to_me.number }}&employee={{ request.GET.employee|default:'' }}&status={{ status_filter }}" class="mag-page-link"><i class="fas fa-chevron-right"></i></a>
+                            {% endif %}
+                        </nav>
+                    </div>
+                    {% endif %}
+                    {% else %}
+                    <p class="text-center py-5 text-muted">No tasks to show.</p>
+                    {% endif %}
+                </div>
             </div>
+            {% endif %}
 
-            {% if assigned_tasks_to_me.has_other_pages %}
-            <div class="pagination-container">
-                <nav class="mag-pagination">
-                    {% if assigned_tasks_to_me.has_previous %}
-                        <a href="?p_assigned={{ assigned_tasks_to_me.previous_page_number }}&p_created={{ created_tasks_by_me.number|default:1 }}&employee={{ request.GET.employee|default:'' }}" class="mag-page-link"><i class="fas fa-chevron-left"></i></a>
+            {# ---------------- ASSIGNED TO ME ---------------- #}
+            <div class="card border-0 shadow-sm mb-5" style="border-radius: 20px; overflow: hidden;">
+                <div class="card-header bg-white py-3 border-0">
+                    <h5 class="mb-0 fw-bold text-success"><i class="fas fa-inbox me-2"></i>Assigned to Me</h5>
+                </div>
+                <div class="card-body p-0">
+                    {% if assigned_tasks_to_me %}
+                    <div class="table-responsive">
+                        <table class="table align-middle mb-0">
+                            <thead class="table-light">
+                                <tr>
+                                    <th class="ps-4">Title</th>
+                                    <th>Priority</th>
+                                    <th>Created By</th>
+                                    <th>Planned Start</th>
+                                    <th>Planned Finish</th>
+                                    <th>Status</th>
+                                    <th class="text-end pe-4">Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {% for task in assigned_tasks_to_me %}
+                                {% include "partials/task_row.html" with mode="assignee" %}
+                                {% endfor %}
+                            </tbody>
+                        </table>
+                    </div>
+                    {% if assigned_tasks_to_me.has_other_pages %}
+                    <div class="pagination-container">
+                        <nav class="mag-pagination">
+                            {% if assigned_tasks_to_me.has_previous %}
+                                <a href="?p_assigned={{ assigned_tasks_to_me.previous_page_number }}&p_created={{ created_tasks_by_me.number|default:1 }}&employee={{ request.GET.employee|default:'' }}&status={{ status_filter }}" class="mag-page-link"><i class="fas fa-chevron-left"></i></a>
+                            {% endif %}
+                            {% for num in assigned_tasks_to_me.paginator.page_range %}
+                                {% if assigned_tasks_to_me.number == num %}
+                                    <span class="mag-page-link active">{{ num }}</span>
+                                {% elif num > assigned_tasks_to_me.number|add:'-3' and num < assigned_tasks_to_me.number|add:'3' %}
+                                    <a href="?p_assigned={{ num }}&p_created={{ created_tasks_by_me.number|default:1 }}&employee={{ request.GET.employee|default:'' }}&status={{ status_filter }}" class="mag-page-link">{{ num }}</a>
+                                {% endif %}
+                            {% endfor %}
+                            {% if assigned_tasks_to_me.has_next %}
+                                <a href="?p_assigned={{ assigned_tasks_to_me.next_page_number }}&p_created={{ created_tasks_by_me.number|default:1 }}&employee={{ request.GET.employee|default:'' }}&status={{ status_filter }}" class="mag-page-link"><i class="fas fa-chevron-right"></i></a>
+                            {% endif %}
+                        </nav>
+                    </div>
                     {% endif %}
-                    {% for num in assigned_tasks_to_me.paginator.page_range %}
-                        {% if assigned_tasks_to_me.number == num %}
-                            <span class="mag-page-link active">{{ num }}</span>
-                        {% elif num > assigned_tasks_to_me.number|add:'-3' and num < assigned_tasks_to_me.number|add:'3' %}
-                            <a href="?p_assigned={{ num }}&p_created={{ created_tasks_by_me.number|default:1 }}&employee={{ request.GET.employee|default:'' }}" class="mag-page-link">{{ num }}</a>
-                        {% endif %}
-                    {% endfor %}
-                    {% if assigned_tasks_to_me.has_next %}
-                        <a href="?p_assigned={{ assigned_tasks_to_me.next_page_number }}&p_created={{ created_tasks_by_me.number|default:1 }}&employee={{ request.GET.employee|default:'' }}" class="mag-page-link"><i class="fas fa-chevron-right"></i></a>
+                    {% else %}
+                    <p class="text-center py-5 text-muted">No tasks assigned to you.</p>
                     {% endif %}
-                </nav>
+                </div>
             </div>
-            {% endif %}
-            {% else %}
-            <p class="text-center py-5 text-muted">No pending assignments.</p>
-            {% endif %}
         </div>
     </div>
 </div>
 
-{# CREATE MODAL #}
+{% if is_task_manager %}
+{# ---------------- QUICK ADD MODAL ---------------- #}
 <div class="modal fade" id="addMissionModal" tabindex="-1" aria-hidden="true">
     <div class="modal-dialog modal-lg modal-dialog-centered">
         <div class="modal-content animate__animated animate__zoomIn">
             <div class="modal-header-custom">
                 <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
-                <div class="mb-2"><i class="fas fa-satellite-dish fa-3x text-info"></i></div>
-                <h3 class="fw-bold mb-0 text-white">MISSION DISPATCH</h3>
-                <p class="text-info opacity-75 small mb-0">Authorized by: {{ request.user.username }}</p>
+                <h3 class="fw-bold mb-0 text-white">QUICK ADD TASK</h3>
+                <p class="text-info opacity-75 small mb-0">Created by: {{ request.user.full_name }}</p>
             </div>
-            
             <form id="assignmentForm" method="post" action="">
                 {% csrf_token %}
+                <input type="hidden" name="employee" id="qaEmployee">
                 <div class="modal-body p-4 p-md-5">
                     <div class="row g-4">
                         <div class="col-md-6">
-                            <label for="employee" class="form-label">Assign Operative</label>
-                            <select class="form-select" id="employee" name="employee" required>
-                                <option value="" disabled selected>Select employee...</option>
-                                {% for emp in employees %}
-                                    <option value="{{ emp.id }}">{{ emp.username }}</option>
+                            <label class="form-label">Assigned To <span class="text-muted text-lowercase fw-normal">(optional)</span></label>
+                            <button type="button" class="assign-pick" id="qaPickBtn">
+                                <i class="fas fa-user-plus me-2"></i><span id="qaPickLabel">Choose employee...</span>
+                            </button>
+                        </div>
+                        <div class="col-md-6">
+                            <label for="qaTeam" class="form-label">Or send to Team</label>
+                            <select class="form-select" id="qaTeam" name="team">
+                                <option value="">— No team —</option>
+                                {% for t in teams %}
+                                <option value="{{ t.id }}">{{ t.title }}{% if t.team_lead %} (leader: {{ t.team_lead }}){% endif %}</option>
+                                {% endfor %}
+                            </select>
+                            <div class="form-text">Without an employee, the task goes to the team leader (notification + e-mail) to distribute.</div>
+                        </div>
+                        <div class="col-md-6">
+                            <label class="form-label">Project</label>
+                            <select class="form-select" name="project">
+                                <option value="">No Specific Project</option>
+                                {% for proj in projects %}
+                                    <option value="{{ proj.id }}">{{ proj.name }}</option>
                                 {% endfor %}
                             </select>
                         </div>
-                         <div class="col-md-6">
-                                <label class="form-label fw-bold text-muted text-uppercase">Project</label>
-                                <select class="form-select" name="project">
-                                    <option value="">No Specific Project</option>
-                                    {% for proj in projects %}
-                                        <option value="{{ proj.id }}">{{ proj.name }}</option>
-                                    {% endfor %}
-                                </select>
-                            </div>
+                        <div class="col-md-6">
+                            <label for="title" class="form-label">Title</label>
+                            <input type="text" class="form-control" id="title" name="title" maxlength="200" placeholder="Short task title" required>
+                        </div>
                         <div class="col-12">
-                            <label for="body" class="form-label">Mission Objectives</label>
-                            <textarea class="form-control" id="body" name="body" rows="4" placeholder="Enter detailed task instructions..." required></textarea>
+                            <label for="body" class="form-label">Task Description</label>
+                            <textarea class="form-control" id="body" name="body" rows="3" placeholder="Enter detailed task instructions..."></textarea>
                         </div>
-                        <div class="col-md-6">
-                            <label for="deadline" class="form-label">Completion Deadline</label>
-                            <input type="datetime-local" class="form-control" id="deadline" name="deadline" required>
+                        <div class="col-md-4">
+                            <label for="qaStart" class="form-label">Planned Start</label>
+                            <input type="date" class="form-control" id="qaStart" name="start_plan_date" value="{{ today }}">
                         </div>
-                        
-                        <div class="col-md-6">
-                            <label class="form-label">Priority Level</label>
+                        <div class="col-md-4">
+                            <label for="qaEnd" class="form-label">Planned Finish</label>
+                            <input type="date" class="form-control" id="qaEnd" name="end_plan_date" value="{{ today }}" required>
+                        </div>
+                        <div class="col-md-4">
+                            <label class="form-label">Priority</label>
                             <div class="priority-group">
                                 <input type="radio" class="btn-check" name="priority" id="pHigh" value="high">
                                 <label class="btn btn-outline-danger priority-btn" for="pHigh">High</label>
                                 <input type="radio" class="btn-check" name="priority" id="pMed" value="medium" checked>
-                                <label class="btn btn-outline-warning priority-btn" for="pMed">Medium</label>
+                                <label class="btn btn-outline-warning priority-btn" for="pMed">Med</label>
                                 <input type="radio" class="btn-check" name="priority" id="pLow" value="low">
                                 <label class="btn btn-outline-primary priority-btn" for="pLow">Low</label>
                             </div>
                         </div>
-                        <div class="col-12">
-                            <div class="form-check form-switch p-3 bg-light rounded-3">
-                                <input class="form-check-input ms-0 me-3" type="checkbox" id="is_task" name="is_task">
-                                <label class="form-check-label fw-bold" for="is_task">Mark as standard Task</label>
-                            </div>
-                        </div>
                     </div>
-                    <input type="hidden" name="status" value="pending">
                 </div>
                 <div class="modal-footer border-0 p-4 p-md-5 pt-0">
-                    <button type="submit" class="btn btn-launch w-100 shadow-lg" id="submitBtn">
-                        <span id="btnLabel">LAUNCH MISSION</span>
-                        <i class="fas fa-rocket ms-2" id="rocket-icon"></i>
-                    </button>
+                    <button type="submit" class="btn btn-launch w-100 shadow-lg"><i class="fas fa-rocket me-2"></i>CREATE TASK</button>
                 </div>
             </form>
         </div>
     </div>
 </div>
 
-{# UPDATE MODAL #}
+{# ---------------- SUPERVISOR EDIT MODAL ---------------- #}
 <div class="modal fade" id="updateMissionModal" tabindex="-1" aria-hidden="true">
     <div class="modal-dialog modal-lg modal-dialog-centered">
         <div class="modal-content animate__animated animate__fadeIn">
             <div class="modal-header-custom">
                 <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
-                <div class="mb-2"><i class="fas fa-edit fa-3x text-warning"></i></div>
-                <h3 class="fw-bold mb-0 text-white">UPDATE MISSION</h3>
+                <h3 class="fw-bold mb-0 text-white">EDIT TASK</h3>
                 <p id="updateModalSubtitle" class="text-warning opacity-75 small mb-0"></p>
             </div>
-            
             <form id="updateAssignmentForm" method="post" action="">
                 {% csrf_token %}
+                <input type="hidden" name="employee" id="update_employee">
                 <div class="modal-body p-4 p-md-5">
                     <div class="row g-4">
-                        <div class="col-12 admin-only">
-                            <label for="update_body" class="form-label">Mission Objectives</label>
+                        <div class="col-12">
+                            <label for="update_body" class="form-label">Task Description</label>
                             <textarea class="form-control" id="update_body" name="body" rows="4" required></textarea>
                         </div>
-
-                        <div class="col-md-6 admin-only">
-                            <label for="update_employee" class="form-label">Operative</label>
-                            <select class="form-select" id="update_employee" name="employee">
-                                {% for emp in employees %}
-                                    <option value="{{ emp.id }}">{{ emp.username }}</option>
-                                {% endfor %}
-                            </select>
-                        </div>
-
-                        <div class="col-md-6 admin-only">
-                            <label for="update_deadline" class="form-label">Deadline</label>
-                            <input type="datetime-local" class="form-control" id="update_deadline" name="deadline">
-                        </div>
-
                         <div class="col-md-6">
-                            <label for="update_status" class="form-label">Status Update</label>
-                            <select class="form-select" id="update_status" name="status">
-                                <option value="pending">Pending</option>
-                                <option value="in_progress">In Progress</option>
-                                <option value="completed">Completed</option>
-                            </select>
+                            <label class="form-label">Assigned To</label>
+                            <button type="button" class="assign-pick" id="updPickBtn"><i class="fas fa-user me-2"></i><span id="updPickLabel"></span></button>
                         </div>
-
-                        <div class="col-md-6 admin-only">
+                        <div class="col-md-6">
                             <label class="form-label">Priority</label>
                             <div class="priority-group">
                                 <input type="radio" class="btn-check" name="priority" id="upHigh" value="high">
@@ -429,64 +373,147 @@
                     </div>
                 </div>
                 <div class="modal-footer border-0 p-4 p-md-5 pt-0">
-                    <button type="submit" class="btn btn-dark w-100 p-3 rounded-4 fw-bold">APPLY UPDATES</button>
+                    <button type="submit" class="btn btn-dark w-100 p-3 rounded-4 fw-bold">SAVE CHANGES</button>
                 </div>
             </form>
         </div>
     </div>
 </div>
 
+{# ---------------- TRANSFER MODAL ---------------- #}
+<div class="modal fade" id="transferTaskModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content animate__animated animate__fadeIn">
+            <div class="modal-header-custom">
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
+                <h3 class="fw-bold mb-0 text-white">DISTRIBUTE / TRANSFER</h3>
+                <p id="transferModalSubtitle" class="text-info opacity-75 small mb-0"></p>
+            </div>
+            <form id="transferTaskForm" method="post" action="">
+                {% csrf_token %}
+                <input type="hidden" name="new_employee" id="new_employee">
+                <div class="modal-body p-4">
+                    <label class="form-label">Hand this task to</label>
+                    <button type="button" class="assign-pick" id="trPickBtn"><i class="fas fa-user-plus me-2"></i><span id="trPickLabel">Choose a team member...</span></button>
+                    <div class="form-text mt-2">If it was In Progress, it resets to Assigned for the new owner.</div>
+                </div>
+                <div class="modal-footer border-0 p-4 pt-0">
+                    <button type="submit" class="btn btn-dark w-100 p-3 rounded-4 fw-bold">TRANSFER</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+{% endif %}
+
+{% include "partials/task_action_modals.html" %}
+
+{{ member_groups|json_script:"picker-groups" }}
+<script>window.PICKER_GROUPS = JSON.parse(document.getElementById('picker-groups').textContent);</script>
+{% include "partials/employee_picker.html" %}
+
 <script>
-    // Handle Mission Launch Animation
-    document.getElementById('assignmentForm').addEventListener('submit', function(e) {
-        const btn = document.getElementById('submitBtn');
-        const icon = document.getElementById('rocket-icon');
-        const label = document.getElementById('btnLabel');
-        e.preventDefault();
-        label.innerText = "INITIATING LAUNCH...";
-        btn.style.background = "#10b981";
-        icon.className = "fas fa-rocket ms-2 animate__animated fly-away";
-        setTimeout(() => { this.submit(); }, 800);
+    setTimeout(function() {
+        document.querySelectorAll('.custom-alert').forEach(function(alert) {
+            bootstrap.Alert.getOrCreateInstance(alert).close();
+        });
+    }, 6000);
+
+    document.addEventListener("DOMContentLoaded", function () {
+        document.querySelectorAll('[data-bs-toggle="popover"]').forEach(function (el) {
+            new bootstrap.Popover(el, { animation: true, delay: { show: 100, hide: 0 } });
+        });
     });
 
-    // Auto-dismiss Django alerts after 5s
-    setTimeout(function() {
-        let alerts = document.querySelectorAll('.custom-alert');
-        alerts.forEach(function(alert) {
-            let bsAlert = new bootstrap.Alert(alert);
-            bsAlert.close();
+    {% if is_task_manager %}
+    // ---- Team members panel: show all / hide all / per-team collapse / search ----
+    const groupCollapses = () => [...document.querySelectorAll('.team-collapse')].map(el => bootstrap.Collapse.getOrCreateInstance(el, { toggle: false }));
+    document.getElementById('expandAll').addEventListener('click', () => groupCollapses().forEach(c => c.show()));
+    document.getElementById('collapseAll').addEventListener('click', () => groupCollapses().forEach(c => c.hide()));
+    document.querySelectorAll('.team-collapse').forEach(el => {
+        const head = document.querySelector(`[data-bs-target="#${el.id}"]`);
+        el.addEventListener('hide.bs.collapse', () => head.classList.add('collapsed'));
+        el.addEventListener('show.bs.collapse', () => head.classList.remove('collapsed'));
+    });
+    document.getElementById('memberSearch').addEventListener('input', function () {
+        const q = this.value.trim().toLowerCase();
+        document.querySelectorAll('[data-group]').forEach(g => {
+            let visible = 0;
+            g.querySelectorAll('.member-row').forEach(r => {
+                const hit = !q || r.dataset.member.includes(q);
+                r.style.display = hit ? '' : 'none';
+                if (hit) visible++;
+            });
+            g.style.display = visible ? '' : 'none';
+            if (q && visible) bootstrap.Collapse.getOrCreateInstance(g.querySelector('.team-collapse'), { toggle: false }).show();
         });
-    }, 5000);
+    });
 
-    function openUpdateModal(id, body, empId, deadline, status, priority, isAdmin) {
-        const modal = new bootstrap.Modal(document.getElementById('updateMissionModal'));
-        const form = document.getElementById('updateAssignmentForm');
-        
-        form.action = `/missions/update/${id}/`; 
+    // ---- Quick add: pick employee in the centered modal ----
+    document.getElementById('qaPickBtn').addEventListener('click', () => {
+        const cur = document.getElementById('qaEmployee').value;
+        EmployeePicker.open({
+            multiple: false, title: 'Assign task to', selected: cur ? [cur] : [],
+            onDone: ids => {
+                document.getElementById('qaEmployee').value = ids[0] || '';
+                document.getElementById('qaPickLabel').textContent = ids[0] ? EmployeePicker.nameOf(ids[0]) : 'Choose employee...';
+            },
+        });
+    });
+    document.getElementById('assignmentForm').addEventListener('submit', function (e) {
+        if (!document.getElementById('qaEmployee').value && !document.getElementById('qaTeam').value) {
+            e.preventDefault();
+            alert('Choose an employee, or choose a team so the task goes to its leader.');
+        }
+    });
 
+    // ---- Supervisor edit ----
+    function openUpdateModal(id, body, empId, empName, priority) {
+        document.getElementById('updateAssignmentForm').action = `/missions/update/${id}/`;
         document.getElementById('update_body').value = body;
         document.getElementById('update_employee').value = empId;
-        document.getElementById('update_deadline').value = deadline;
-        document.getElementById('update_status').value = status;
-        document.getElementById('updateModalSubtitle').innerText = `Editing Task: #${id}`;
-
-        const pVal = priority.toLowerCase();
-        const priorityId = pVal === 'high' ? 'upHigh' : (pVal === 'medium' ? 'upMed' : 'upLow');
-        const radio = document.getElementById(priorityId);
-        if(radio) radio.checked = true;
-
-        const adminFields = document.querySelectorAll('.admin-only');
-        adminFields.forEach(field => {
-            field.style.display = isAdmin ? 'block' : 'none';
-            field.querySelectorAll('input, select, textarea').forEach(inp => inp.disabled = !isAdmin);
-        });
-
-        modal.show();
+        document.getElementById('updPickLabel').textContent = empName;
+        document.getElementById('updateModalSubtitle').innerText = `Task #${id}`;
+        const p = (priority || '').toLowerCase();
+        const r = document.getElementById(p === 'high' ? 'upHigh' : (p === 'low' ? 'upLow' : 'upMed'));
+        if (r) r.checked = true;
+        bootstrap.Modal.getOrCreateInstance(document.getElementById('updateMissionModal')).show();
     }
+    document.getElementById('updPickBtn').addEventListener('click', () => {
+        EmployeePicker.open({
+            multiple: false, title: 'Re-assign to', selected: [document.getElementById('update_employee').value],
+            onDone: ids => {
+                if (!ids[0]) return;
+                document.getElementById('update_employee').value = ids[0];
+                document.getElementById('updPickLabel').textContent = EmployeePicker.nameOf(ids[0]);
+            },
+        });
+    });
 
-    // NEW: Send Reminder Function (orange alarm icon → white background button)
+    // ---- Transfer / distribute ----
+    function openTransferModal(taskId, title) {
+        document.getElementById('transferTaskForm').action = `/tasks/${taskId}/transfer/`;
+        document.getElementById('transferModalSubtitle').innerText = `Task: ${title}`;
+        document.getElementById('new_employee').value = '';
+        document.getElementById('trPickLabel').textContent = 'Choose a team member...';
+        bootstrap.Modal.getOrCreateInstance(document.getElementById('transferTaskModal')).show();
+    }
+    document.getElementById('trPickBtn').addEventListener('click', () => {
+        EmployeePicker.open({
+            multiple: false, title: 'Hand task to',
+            onDone: ids => {
+                document.getElementById('new_employee').value = ids[0] || '';
+                document.getElementById('trPickLabel').textContent = ids[0] ? EmployeePicker.nameOf(ids[0]) : 'Choose a team member...';
+            },
+        });
+    });
+    document.getElementById('transferTaskForm').addEventListener('submit', e => {
+        if (!document.getElementById('new_employee').value) { e.preventDefault(); alert('Choose a team member first.'); }
+    });
+    {% endif %}
+
     function sendReminder(id) {
-        if (confirm(`Send reminder for mission/task #${id}?\n\nThis will notify the assigned operative immediately.`)) {
+        if (confirm(`Send an overdue reminder for task #${id}?`)) {
             window.location.href = `/missions/reminder/${id}/`;
         }
     }

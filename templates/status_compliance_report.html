@@ -1,22 +1,22 @@
 {% extends 'base.html' %}
 {% load static %}
 
-{% block title %}Report: Status & Compliance{% endblock %}
+{% block title %}Report: Timesheet Compliance{% endblock %}
 
 {% block content %}
 <div class="d-flex justify-content-between align-items-center mb-4 animate__animated animate__fadeInDown">
-    <h1><i class="fas fa-tasks me-2 text-warning"></i> Status & Compliance Report</h1>
+    <h1><i class="fas fa-tasks me-2 text-warning"></i> Timesheet Compliance Report</h1>
     <a href="{% url 'reports_dashboard' %}" class="btn btn-secondary btn-lg">
         <i class="fas fa-arrow-left me-2"></i> Back to Reports
     </a>
 </div>
 
-<p class="text-muted mb-4">Track the compliance rate by monitoring the ratio of approved, pending, and rejected timesheet entries.</p>
+<p class="text-muted mb-4">Track how consistently each employee logs timesheets: entries, hours and days logged in the period.</p>
 
 <!-- --- Filters --- -->
 <div class="card shadow-sm mb-5 animate__animated animate__fadeIn">
     <div class="card-body">
-        <h5 class="card-title fw-bold">Filter by Submission Status</h5>
+        <h5 class="card-title fw-bold">Filters</h5>
         <form method="GET" class="row g-3">
             
             <!-- Time Period Filter -->
@@ -64,24 +64,24 @@
     <div class="col-md-3">
         <div class="card text-white bg-success shadow h-100">
             <div class="card-body">
-                <h6 class="card-title text-muted">Approved Entries (%)</h6>
-                <p class="fs-4 fw-bold">{{ approved_percent|default:"0.00" }}%</p>
+                <h6 class="card-title">Total Hours</h6>
+                <p class="fs-4 fw-bold">{{ total_hours|default:"0" }}h</p>
             </div>
         </div>
     </div>
     <div class="col-md-3">
         <div class="card text-dark bg-warning shadow h-100">
             <div class="card-body">
-                <h6 class="card-title text-muted">Pending Entries</h6>
-                <p class="fs-4 fw-bold">{{ pending_count|default:"0" }}</p>
+                <h6 class="card-title">Employees Logging</h6>
+                <p class="fs-4 fw-bold">{{ employees_count|default:"0" }}</p>
             </div>
         </div>
     </div>
     <div class="col-md-3">
-        <div class="card text-white bg-danger shadow h-100">
+        <div class="card text-white bg-primary shadow h-100">
             <div class="card-body">
-                <h6 class="card-title text-muted">Rejected Entries</h6>
-                <p class="fs-4 fw-bold">{{ rejected_count|default:"0" }}</p>
+                <h6 class="card-title">Days With Entries</h6>
+                <p class="fs-4 fw-bold">{{ days_count|default:"0" }}</p>
             </div>
         </div>
     </div>
@@ -89,17 +89,6 @@
 
 <!-- --- Visualization and Detail Table --- -->
 <div class="row">
-    <div class="col-12 mb-4">
-        <h2>Status Distribution Chart</h2>
-        <div class="card shadow">
-            <div class="card-body text-center" style="min-height: 300px;">
-                <p class="text-muted pt-5">
-                    [Placeholder for Chart: Pie Chart or Doughnut Chart showing Status Distribution]
-                </p>
-            </div>
-        </div>
-    </div>
-
     <div class="col-12">
         <h2>Employee Compliance Table</h2>
         <div class="table-responsive">
@@ -108,9 +97,9 @@
                     <tr>
                         <th>Employee</th>
                         <th>Total Entries</th>
-                        <th>Approved (%)</th>
-                        <th>Pending (Count)</th>
-                        <th>Rejected (Count)</th>
+                        <th>Total Hours</th>
+                        <th>Days Logged</th>
+                        <th>Last Entry</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -119,9 +108,9 @@
                     <tr>
                         <td>{{ data.employee_name }}</td>
                         <td>{{ data.total_entries }}</td>
-                        <td><span class="fw-bold text-success">{{ data.approved_percent|default:"0.00" }}%</span></td>
-                        <td class="text-warning">{{ data.pending_count|default:"0" }}</td>
-                        <td class="text-danger">{{ data.rejected_count|default:"0" }}</td>
+                        <td><span class="fw-bold text-success">{{ data.total_hours }}h</span></td>
+                        <td>{{ data.days_logged }}</td>
+                        <td>{{ data.last_entry|date:"M d, Y"|default:"-" }}</td>
                     </tr>
                     {% empty %}
                     <tr>

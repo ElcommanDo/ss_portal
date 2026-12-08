@@ -34,7 +34,7 @@ class _EntryFormScreenState extends State<EntryFormScreen> {
   bool _abroad = false;
   bool _saving = false;
   final Map<String, String> _errors = {};
-  MetaData? _meta;
+  AppMeta? _meta;
   Object? _metaError;
 
   bool get _isEdit => widget.entry != null;

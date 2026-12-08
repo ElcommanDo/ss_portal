@@ -1,0 +1,96 @@
+{# One task row. Context: task, mode ("supervisor" | "assignee"), now, is_task_manager #}
+<tr class="mission-row">
+    <td class="ps-4">
+        <a href="{% url 'task_detail' task.id %}" class="fw-semibold task-link">{{ task.title|default:"(no title)" }}</a>
+        {% if mode == "assignee" and task.status == 'Assigned' %}<span class="badge bg-danger ms-1">NEW</span>{% endif %}
+        {% if task.status == 'Reopened' %}<span class="badge bg-danger-subtle text-danger border border-danger-subtle ms-1">REOPENED</span>{% endif %}
+        <div>
+            <span class="small text-muted desc-hover"
+                  data-bs-toggle="popover" data-bs-trigger="hover focus" data-bs-placement="top" data-bs-html="true"
+                  title="Task Description"
+                  data-bs-content="<div style='white-space: pre-wrap; font-size: 0.85rem; max-width:320px;'>{{ task.body|force_escape|force_escape }}</div>">
+                {{ task.body|truncatewords:9 }}
+            </span>
+        </div>
+        <div class="meta">
+            #{{ task.id }}{% if task.project %} · {{ task.project.name }}{% endif %}
+            {% if mode == "supervisor" %} · <span class="text-uppercase fw-bold {% if task.priority|lower == 'high' %}text-danger{% elif task.priority|lower == 'medium' %}text-warning{% else %}text-info{% endif %}">{{ task.priority }}</span>{% endif %}
+        </div>
+    </td>
+    {% if mode == "supervisor" %}
+    <td>
+        <div class="small fw-semibold"><i class="fas fa-user-circle me-1 text-muted"></i>{{ task.employee.full_name }}</div>
+        {% if task.team %}<div class="meta"><i class="fas fa-people-group me-1"></i>{{ task.team.title }}</div>{% endif %}
+    </td>
+    {% else %}
+    <td class="fw-bold small text-uppercase {% if task.priority|lower == 'high' %}text-danger{% elif task.priority|lower == 'medium' %}text-warning{% else %}text-info{% endif %}">{{ task.priority }}</td>
+    {% endif %}
+    <td>
+        <div class="small">{{ task.created_by.full_name }}</div>
+        <div class="meta" title="Created at">{{ task.created_at|date:"Y-m-d H:i" }}</div>
+    </td>
+    <td class="small">{{ task.start_plan_date|date:"Y-m-d"|default:"—" }}</td>
+    <td class="small {% if task.deadline < now and task.status != 'Completed' and task.status != 'Closed' %}text-danger fw-bold{% endif %}">
+        {% if task.end_plan_date %}{{ task.end_plan_date|date:"Y-m-d" }}{% else %}{{ task.deadline|date:"Y-m-d" }}{% endif %}
+    </td>
+    <td>
+        {% if task.deadline < now and task.status != 'Completed' and task.status != 'Closed' %}
+            <span class="badge badge-overdue-static">{% if mode == "assignee" %}OVERDUE{% else %}LATE{% endif %}</span>
+        {% else %}
+            <span class="badge {% if task.status == 'Assigned' %}bg-warning text-dark{% elif task.status == 'InProgress' %}bg-info{% elif task.status == 'Reopened' %}bg-danger{% elif task.status == 'Closed' %}bg-secondary{% else %}bg-success{% endif %}">{{ task.get_status_display }}</span>
+        {% endif %}
+    </td>
+    <td class="text-end pe-4">
+        <div class="d-inline-flex flex-wrap gap-1 justify-content-end">
+            {% if mode == "assignee" %}
+                {% if task.status == 'Assigned' or task.status == 'Reopened' or task.status == 'Pending' %}
+                <form method="post" action="{% url 'mission_update' task.id %}" class="d-inline">
+                    {% csrf_token %}
+                    <input type="hidden" name="status" value="InProgress">
+                    <button type="submit" class="btn btn-sm btn-info text-white rounded-pill px-3"><i class="fas fa-play me-1"></i>Start</button>
+                </form>
+                {% elif task.status == 'InProgress' %}
+                <form method="post" action="{% url 'mission_update' task.id %}" class="d-inline">
+                    {% csrf_token %}
+                    <input type="hidden" name="status" value="Completed">
+                    <button type="submit" class="btn btn-sm btn-success rounded-pill px-3"><i class="fas fa-check me-1"></i>Complete</button>
+                </form>
+                {% endif %}
+                {% if is_task_manager and task.status != 'Completed' and task.status != 'Closed' %}
+                <button class="btn btn-sm btn-outline-dark rounded-pill" onclick="openTransferModal('{{ task.id }}', '{{ task.title|default:'(no title)'|escapejs }}')" title="Distribute / transfer to a team member">
+                    <i class="fas fa-people-arrows"></i>
+                </button>
+                {% endif %}
+            {% else %}
+                {% if task.can_supervise and task.status != 'Closed' %}
+                <button class="btn btn-sm text-primary" title="Edit"
+                        onclick="openUpdateModal('{{ task.id }}', '{{ task.body|escapejs }}', '{{ task.employee.id }}', '{{ task.employee.full_name|escapejs }}', '{{ task.priority|escapejs }}')">
+                    <i class="fas fa-edit"></i>
+                </button>
+                {% endif %}
+                {% if task.can_supervise and task.status == 'Completed' or task.can_supervise and task.status == 'Closed' %}
+                <button class="btn btn-sm btn-outline-danger rounded-pill" title="Reopen with feedback"
+                        onclick="openReopenModal('{{ task.id }}', '{{ task.title|default:'(no title)'|escapejs }}', '{{ task.employee.full_name|escapejs }}')">
+                    <i class="fas fa-rotate-left"></i>
+                </button>
+                {% endif %}
+                {% if task.can_supervise and task.status == 'Completed' %}
+                <form method="post" action="{% url 'task_close' task.id %}" class="d-inline" onsubmit="return confirm('Close this task?');">
+                    {% csrf_token %}
+                    <button type="submit" class="btn btn-sm btn-outline-secondary" title="Close task"><i class="fas fa-lock"></i></button>
+                </form>
+                {% endif %}
+                {% if task.deadline < now and task.status != 'Completed' and task.status != 'Closed' and task.created_by_id == request.user.id %}
+                <button class="btn btn-sm btn-outline-warning" onclick="sendReminder('{{ task.id }}')" title="Send reminder"><i class="fas fa-bell"></i></button>
+                {% endif %}
+            {% endif %}
+            {% if task.can_reschedule and task.status != 'Closed' %}
+            <button class="btn btn-sm btn-outline-primary rounded-pill" title="Reschedule (planned finish)"
+                    onclick="openRescheduleModal('{{ task.id }}', '{{ task.title|default:'(no title)'|escapejs }}', '{{ task.start_plan_date|date:'Y-m-d' }}', '{% if task.end_plan_date %}{{ task.end_plan_date|date:'Y-m-d' }}{% else %}{{ task.deadline|date:'Y-m-d' }}{% endif %}')">
+                <i class="fas fa-calendar-days"></i>
+            </button>
+            {% endif %}
+            <a href="{% url 'task_detail' task.id %}" class="btn btn-sm btn-light" title="Open task page"><i class="fas fa-arrow-right"></i></a>
+        </div>
+    </td>
+</tr>

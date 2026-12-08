@@ -102,12 +102,15 @@
             </a>
         </div>
 
-        <!-- My Missions -->
+        <!-- My Tasks -->
         <div class="col-md-3">
-            <a href="{%url 'missions_list' %}" class="card text-decoration-none shadow border-0 h-100 admin-card-link">
+            <a href="{%url 'missions_list' %}" class="card text-decoration-none shadow border-0 h-100 admin-card-link position-relative">
                 <div class="card-body text-center p-4">
-                    <i class="fas fa-shuttle-space fa-3x text-danger mb-3"></i>
-                    <h5 class="card-title fw-bold text-dark">My Missions</h5>
+                    {% if tasks_alert_count %}
+                    <span class="badge rounded-pill bg-danger position-absolute top-0 end-0 m-2">{{ tasks_alert_count }}</span>
+                    {% endif %}
+                    <i class="fas fa-list-check fa-3x text-danger mb-3"></i>
+                    <h5 class="card-title fw-bold text-dark">My Tasks</h5>
                     <p class="text-muted small mt-2">Tasks assigned by management with deadlines and priorities.</p>
                 </div>
             </a>
@@ -226,7 +229,7 @@
 
         <!-- KPIs System -->
         <div class="col-md-6 col-lg-3">
-            {% if request.user.role in 'admin,ceo,top-manager,delivery-manager' or request.user.is_superuser %}
+            {% if request.user.role in 'admin,ceo,top-manager,delivery-manager,maximo-manager' or request.user.is_superuser %}
                 <a href="{% url 'employee_kpi_list' %}" class="card text-decoration-none shadow-lg border-0 h-100 admin-card-link">
             {% else %}
                 <a href="{% url 'my_kpi' current_year current_month %}" class="card text-decoration-none shadow-lg border-0 h-100 admin-card-link">
@@ -252,14 +255,17 @@
             </a>
         </div>
 
-        {% if request.user.is_superuser or request.user.role == 'admin' or request.user.role == 'ceo' or request.user.role == 'project-manager' or request.user.role == 'leader' or request.user.role == 'top-manager' or request.user.role == 'delivery-manager' %}
-        <!-- Missions -->
+        {% if request.user.is_superuser or request.user.role == 'admin' or request.user.role == 'ceo' or request.user.role == 'project-manager' or request.user.role == 'leader' or request.user.role == 'top-manager' or request.user.role == 'delivery-manager' or request.user.role == 'maximo-manager' %}
+        <!-- Tasks -->
         <div class="col-md-6 col-lg-3">
-            <a href="{% url 'missions_list' %}" class="card text-decoration-none shadow-lg border-0 h-100 admin-card-link">
+            <a href="{% url 'missions_list' %}" class="card text-decoration-none shadow-lg border-0 h-100 admin-card-link position-relative">
                 <div class="card-body text-center p-4 rounded-3 bg-white">
-                    <i class="fas fa-rocket fa-3x text-danger mb-3"></i>
-                    <h5 class="card-title fw-bold text-dark">Missions</h5>
-                    <p class="text-muted small mt-2">Dispatch Center – assign urgent tasks and missions to employees.</p>
+                    {% if tasks_alert_count %}
+                    <span class="badge rounded-pill bg-danger position-absolute top-0 end-0 m-2">{{ tasks_alert_count }}</span>
+                    {% endif %}
+                    <i class="fas fa-list-check fa-3x text-danger mb-3"></i>
+                    <h5 class="card-title fw-bold text-dark">Tasks</h5>
+                    <p class="text-muted small mt-2">Assign, plan and track tasks for your team — create a weekly task sheet in one go.</p>
                 </div>
             </a>
         </div>
