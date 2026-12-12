@@ -31,14 +31,14 @@
     <div class="d-flex justify-content-between align-items-start mb-4 flex-wrap gap-3">
         <div>
             <a href="{% url 'missions_list' %}" class="small text-decoration-none"><i class="fas fa-arrow-left me-1"></i>Back to Tasks</a>
-            <h1 class="h3 fw-bold mt-2 mb-1">{{ task.title|default:"(no title)" }} <span class="text-muted fs-6">#{{ task.id }}</span></h1>
+            <h1 class="h3 fw-bold mt-2 mb-1">{{ task.title|default:"(no title)" }} <span class="badge rounded-pill align-middle fs-6 fw-semibold" style="background:#eef2ff;color:#4338ca;border:1px solid #c7d2fe;"><i class="fas fa-folder-open me-1"></i>{% if task.project %}{{ task.project.name }}{% else %}General{% endif %}</span> <span class="text-muted fs-6">#{{ task.id }}</span></h1>
             <div class="d-flex flex-wrap gap-2 align-items-center">
                 {% if task.deadline < now and task.status != 'Completed' and task.status != 'Closed' %}
                     <span class="badge bg-danger">OVERDUE</span>
                 {% endif %}
                 <span class="badge {% if task.status == 'Assigned' %}bg-warning text-dark{% elif task.status == 'InProgress' %}bg-info{% elif task.status == 'Reopened' %}bg-danger{% elif task.status == 'Closed' %}bg-secondary{% else %}bg-success{% endif %}">{{ task.get_status_display }}</span>
                 <span class="badge bg-light text-dark border text-uppercase">{{ task.priority }} priority</span>
-                {% if task.project %}<span class="badge bg-primary-subtle text-primary">{{ task.project.name }}</span>{% endif %}
+                {% if pending_request %}<span class="badge bg-warning text-dark"><i class="fas fa-hourglass-half me-1"></i>Reschedule requested</span>{% endif %}
             </div>
         </div>
         <div class="d-flex flex-wrap gap-2">
@@ -56,10 +56,16 @@
                 {% endif %}
             {% endif %}
             {% if can_reschedule and task.status != 'Closed' %}
-            <button class="btn btn-outline-primary rounded-pill px-4"
-                    onclick="openRescheduleModal('{{ task.id }}', '{{ task.title|default:'(no title)'|escapejs }}', '{{ task.start_plan_date|date:'Y-m-d' }}', '{% if task.end_plan_date %}{{ task.end_plan_date|date:'Y-m-d' }}{% else %}{{ task.deadline|date:'Y-m-d' }}{% endif %}')">
-                <i class="fas fa-calendar-days me-1"></i>Reschedule
-            </button>
+                {% if reschedule_needs_approval and pending_request %}
+                <button class="btn btn-outline-secondary rounded-pill px-4" disabled title="Your request is waiting for {{ pending_request.approver.full_name }}">
+                    <i class="fas fa-hourglass-half me-1"></i>Request pending
+                </button>
+                {% else %}
+                <button class="btn btn-outline-primary rounded-pill px-4"
+                        onclick="openRescheduleModal('{{ task.id }}', '{{ task.title|default:'(no title)'|escapejs }}', '{{ task.start_plan_date|date:'Y-m-d' }}', '{% if task.end_plan_date %}{{ task.end_plan_date|date:'Y-m-d' }}{% else %}{{ task.deadline|date:'Y-m-d' }}{% endif %}', {% if reschedule_needs_approval %}true{% else %}false{% endif %})">
+                    <i class="fas fa-calendar-days me-1"></i>{% if reschedule_needs_approval %}Request Reschedule{% else %}Reschedule{% endif %}
+                </button>
+                {% endif %}
             {% endif %}
             {% if can_supervise and task.status == 'Completed' or can_supervise and task.status == 'Closed' %}
             <button class="btn btn-outline-danger rounded-pill px-4"
@@ -76,6 +82,35 @@
         </div>
     </div>
 
+    {% if pending_request %}
+    <div class="card td-card shadow-sm mb-4 animate__animated animate__fadeIn" style="border-left: 5px solid #f59e0b;">
+        <div class="card-body p-4 d-flex flex-wrap justify-content-between gap-3" style="background:#fffbeb; border-radius: 18px;">
+            <div>
+                <h6 class="fw-bold mb-1"><i class="fas fa-hourglass-half me-2 text-warning"></i>Reschedule request waiting for {{ pending_request.approver.full_name }}</h6>
+                <div class="small">
+                    <strong>{{ pending_request.requested_by.full_name }}</strong> asks to move the planned finish
+                    <span class="text-muted text-decoration-line-through">{{ pending_request.old_end|date:"Y-m-d"|default:"—" }}</span>
+                    <i class="fas fa-arrow-right mx-1 text-muted"></i>
+                    <strong class="text-primary">{{ pending_request.new_end|date:"Y-m-d" }}</strong>
+                    {% if pending_request.new_start and pending_request.new_start != pending_request.old_start %}(planned start {{ pending_request.new_start|date:"Y-m-d" }}){% endif %}
+                </div>
+                <div class="small text-muted fst-italic mt-1">“{{ pending_request.reason }}”</div>
+                <div class="text-muted mt-1" style="font-size:.72rem;">Sent {{ pending_request.created_at|date:"Y-m-d H:i" }}</div>
+            </div>
+            {% if can_decide_request %}
+            <form method="post" action="{% url 'reschedule_decide' pending_request.id %}" class="d-flex flex-column gap-2" style="min-width: 260px;">
+                {% csrf_token %}<input type="hidden" name="next" value="{{ request.path }}">
+                <input type="text" name="note" class="form-control form-control-sm" placeholder="Note to {{ pending_request.requested_by.full_name }} (optional)" aria-label="Decision note">
+                <div class="d-flex gap-2">
+                    <button type="submit" name="decision" value="approve" class="btn btn-success rounded-pill flex-fill"><i class="fas fa-check me-1"></i>Approve</button>
+                    <button type="submit" name="decision" value="reject" class="btn btn-outline-danger rounded-pill flex-fill"><i class="fas fa-xmark me-1"></i>Reject</button>
+                </div>
+            </form>
+            {% endif %}
+        </div>
+    </div>
+    {% endif %}
+
     <div class="row g-4">
         <div class="col-lg-4">
             <div class="card td-card shadow-sm mb-4">
@@ -85,6 +120,12 @@
                         <div class="col-6"><div class="td-label">Team</div><div class="td-value">{{ task.team.title|default:task.employee.team.title|default:"—" }}</div></div>
                         <div class="col-6"><div class="td-label">Created By</div><div class="td-value">{{ task.created_by.full_name }}</div></div>
                         <div class="col-6"><div class="td-label">Created At</div><div class="td-value">{{ task.created_at|date:"Y-m-d H:i" }}</div></div>
+                        {% if task.distributed_by %}
+                        <div class="col-6"><div class="td-label">Distributed By</div><div class="td-value">{{ task.distributed_by.full_name }}</div></div>
+                        {% endif %}
+                        {% if task.status != 'Closed' %}
+                        <div class="col-6"><div class="td-label">Reschedule Approver</div><div class="td-value">{{ reschedule_approver.full_name|default:"—" }}</div></div>
+                        {% endif %}
                         <div class="col-6"><div class="td-label">Planned Start</div><div class="td-value">{{ task.start_plan_date|date:"Y-m-d"|default:"—" }}</div></div>
                         <div class="col-6"><div class="td-label">Planned Finish</div><div class="td-value {% if task.deadline < now and task.status != 'Completed' and task.status != 'Closed' %}text-danger{% endif %}">{% if task.end_plan_date %}{{ task.end_plan_date|date:"Y-m-d" }}{% else %}{{ task.deadline|date:"Y-m-d" }}{% endif %}</div></div>
                         <div class="col-6"><div class="td-label">Actual Start</div><div class="td-value">{{ task.actual_start_date|date:"Y-m-d"|default:"—" }}</div></div>
@@ -107,15 +148,15 @@
                     <div class="timeline">
                         {% for a in activities %}
                         <div class="tl-item">
-                            <span class="tl-dot" style="background: {% if a.kind == 'reopen' %}#ef4444{% elif a.kind == 'reschedule' %}#3b82f6{% elif a.kind == 'routed' %}#8b5cf6{% else %}#94a3b8{% endif %};"></span>
-                            <div class="small fw-bold">{{ a.get_kind_display }}{% if a.kind == 'reschedule' %}: {{ a.old_value }} → {{ a.new_value }}{% endif %}</div>
+                            <span class="tl-dot" style="background: {% if a.kind == 'reopen' or a.kind == 'reschedule_rejected' %}#ef4444{% elif a.kind == 'reschedule' %}#3b82f6{% elif a.kind == 'reschedule_request' %}#f59e0b{% elif a.kind == 'routed' or a.kind == 'distributed' %}#8b5cf6{% elif a.kind == 'status' or a.kind == 'closed' %}#10b981{% elif a.kind == 'timesheet' %}#0ea5e9{% else %}#94a3b8{% endif %};"></span>
+                            <div class="small fw-bold">{{ a.get_kind_display }}{% if a.kind == 'reschedule' or a.kind == 'reschedule_request' or a.kind == 'reschedule_rejected' or a.kind == 'status' or a.kind == 'distributed' %}: {{ a.old_value }} → {{ a.new_value }}{% endif %}</div>
                             {% if a.message %}<div class="small" style="white-space: pre-wrap;">{{ a.message }}</div>{% endif %}
                             <div class="text-muted" style="font-size:.72rem;">{{ a.author.full_name|default:"System" }} · {{ a.created_at|date:"Y-m-d H:i" }}</div>
                         </div>
                         {% endfor %}
                     </div>
                     {% else %}
-                    <p class="text-muted small mb-0">No reschedules or reopen feedback yet.</p>
+                    <p class="text-muted small mb-0">Nothing has happened on this task yet.</p>
                     {% endif %}
                 </div>
             </div>

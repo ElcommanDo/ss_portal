@@ -46,6 +46,7 @@ from .models import (
     EmployeeKPI,
     Notification,
     Project,
+    RescheduleRequest,
     ProjectCost,
     Team,
     Timesheet,
@@ -54,12 +55,19 @@ from .models import (
 )
 from .utils import get_priority_color, get_status_color
 from .task_utils import (
+    absolute_url,
     can_reschedule_task,
     can_supervise_task,
     can_view_task,
+    decide_reschedule,
     grouped_members,
     log_activity,
     notify,
+    on_status_change,
+    on_timesheet_logged,
+    reschedule_approver,
+    reschedule_needs_approval,
+    submit_reschedule,
     visible_employees,
     visible_teams,
 )
@@ -329,7 +337,8 @@ def safe_send(callable_, *args, **kwargs):
 
 
 def site_url(request, name, **kwargs):
-    return request.build_absolute_uri(reverse(name, kwargs=kwargs or None))
+    """Public link for e-mails (settings.SITE_URL), not the proxy's localhost."""
+    return absolute_url(reverse(name, kwargs=kwargs or None))
 
 
 # =========================================================================== #
@@ -598,12 +607,20 @@ def _create_entry(request):
             raise ApiError("End time must be greater than start time.", field="end_time")
         hours = hours_between(start, end)
 
+    linked_task = None
+    if data.get("task_id"):
+        linked_task = (Assignement.objects.filter(pk=int_or_none(data.get("task_id")), employee=u)
+                       .exclude(status="Closed").first())
+        if linked_task is None:
+            raise ApiError("You can only log time on your own open tasks.", field="task_id")
     location = data.get("location")
     with transaction.atomic():
         timesheet, _ = Timesheet.objects.get_or_create(user=u, date=task_date)
         obj = TimesheetEntry.objects.create(
             user=u,
             project=project,
+            task=linked_task,
+            title=(data.get("title") or "").strip()[:200],
             work_date=task_date,
             task_description=description,
             hours=hours,
@@ -616,6 +633,8 @@ def _create_entry(request):
             onsite_Egypt=(location == "egypt"),
         )
     obj.refresh_from_db()
+    if linked_task is not None:
+        on_timesheet_logged(obj, u)
     return ok({"detail": "Timesheet entry saved successfully!", "entry": entry_json(obj)}, status=201)
 
 
@@ -831,6 +850,11 @@ def mission_detail(request, pk):
         "author": a.author.full_name if a.author else None, "created_at": fmt_dt(a.created_at),
     } for a in m.activities.select_related("author")[:50]]
     data["can_reschedule"] = can_reschedule_task(request.user, m)
+    data["reschedule_needs_approval"] = reschedule_needs_approval(request.user, m)
+    approver = reschedule_approver(m)
+    data["reschedule_approver"] = approver.full_name if approver else None
+    data["reschedule_requests"] = [reschedule_request_json(r) for r in
+                                   m.reschedule_requests.select_related("requested_by", "approver", "decided_by")]
     data["can_reopen"] = can_supervise_task(request.user, m) and m.status in ("Completed", "Closed")
     return ok(data)
 
@@ -846,43 +870,18 @@ def mission_status(request, pk):
         raise ApiError("Status must be one of: pending, in_progress, completed.", field="status")
     if m.status == "Closed":
         raise ApiError("This task is closed.", field="status")
+    old_status = m.status
     m.status = MISSION_STATUS_FROM_API[new_status]
     if m.status == "InProgress" and not m.actual_start_date:
         m.actual_start_date = timezone.localdate()
     if m.status == "Completed":
         m.actual_end_date = timezone.localdate()
     m.save()
-    Notification.objects.create(
-        recipient=m.created_by,
-        title=f"{m.employee.full_name} set “{m.display_title}” to {m.get_status_display()}",
-        url=reverse("task_detail", args=[m.pk]), task=m)
-
-    ctx = {
-        "creator_name": m.created_by.full_name or m.created_by.username,
-        "employee_name": m.employee.full_name or m.employee.username,
-        "project_name": m.project.name if m.project else "No Project",
-        "priority": m.priority.upper(),
-        "priority_color": get_priority_color(m.priority),
-        "deadline": m.deadline.strftime("%d %B %Y, %I:%M %p"),
-        "new_status": new_status.upper(),
-        "status_color": get_status_color(new_status),
-        "body": m.body,
-        "updated_at": m.updated_at.strftime("%d %B %Y at %I:%M %p"),
-        "mission_detail_url": site_url(request, "task_detail", task_id=m.pk),
-    }
-    recipients = [x for x in [m.created_by.email, "semad@smartsystemeg.com", "amustafa@smartsystemeg.com"] if x]
-
-    def _send():
-        html = render_to_string("mission_status_update.html", ctx)
-        send_mail(
-            subject=f"🚀 Mission Status Updated - {m.project.name if m.project else 'General Mission'}",
-            message=strip_tags(html), from_email=settings.DEFAULT_FROM_EMAIL,
-            recipient_list=recipients, html_message=html, fail_silently=False,
-        )
-
-    email_sent = safe_send(_send)
-    return ok({"detail": f"Mission status successfully updated to: {new_status}", "mission": mission_json(m),
-               "email_sent": email_sent})
+    email_sent = True
+    if old_status != m.status:
+        email_sent = on_status_change(m, request.user, old_status) is not False
+    return ok({"detail": f"Mission status successfully updated to: {m.get_status_display()}",
+               "mission": mission_json(m), "email_sent": email_sent})
 
 
 @api_view(["POST"])
@@ -930,34 +929,68 @@ def mission_remind(request, pk):
 
 @api_view(["POST"])
 def mission_reschedule(request, pk):
-    """Change planned finish (and optionally planned start) — assignee, creator, leader or manager."""
-    m = get_object_or_404(Assignement.objects.select_related("employee", "created_by", "project", "team"), pk=pk)
-    u = request.user
-    if not can_reschedule_task(u, m):
-        raise ApiError("You are not allowed to reschedule this task.", 403)
-    if m.status == "Closed":
-        raise ApiError("A closed task cannot be rescheduled.")
+    """
+    Assignee: sends a reschedule request (to the distributing leader, else the creator).
+    Creator / distributing leader / managers: change the dates directly.
+    """
+    m = get_object_or_404(Assignement.objects.select_related("employee", "created_by", "project", "team",
+                                                             "distributed_by"), pk=pk)
     data = read_json(request)
     new_end = parse_iso_date(data.get("planned_finish"), "planned_finish")
-    new_start = parse_iso_date(data.get("planned_start"), "planned_start", required=False) or m.start_plan_date
-    if new_start and new_end < new_start:
-        raise ApiError("Planned finish cannot be before planned start.", field="planned_finish")
-    old_end = m.end_plan_date
-    m.start_plan_date = new_start
-    m.end_plan_date = new_end
-    m.deadline = timezone.make_aware(datetime.combine(new_end, time(23, 59)))
-    m.save()
-    reason = (data.get("reason") or "").strip()
-    if old_end != new_end:
-        log_activity(m, u, "reschedule", reason, old_end or "-", new_end)
-        target = m.created_by if u.pk == m.employee_id else m.employee
-        if target.pk != u.pk:
-            msg = f"{u.full_name} moved the planned finish from {old_end or '-'} to {new_end}."
-            if reason:
-                msg += f" Reason: {reason}"
-            notify(target, f"Task rescheduled: {m.display_title}", msg,
-                   url=reverse("task_detail", args=[m.pk]), task=m)
-    return ok({"detail": f"Planned finish is now {new_end}.", "mission": mission_json(m)})
+    new_start = parse_iso_date(data.get("planned_start"), "planned_start", required=False)
+    try:
+        outcome, obj = submit_reschedule(m, request.user, new_start, new_end, data.get("reason"))
+    except PermissionError as exc:
+        raise ApiError(str(exc), 403)
+    except ValueError as exc:
+        raise ApiError(str(exc), field="planned_finish")
+    if outcome == "requested":
+        return ok({"detail": f"Request sent to {obj.approver.full_name}. The date changes only if approved.",
+                   "outcome": outcome, "request": reschedule_request_json(obj), "mission": mission_json(m)},
+                  status=201)
+    return ok({"detail": f"Planned finish is now {m.end_plan_date}.", "outcome": outcome,
+               "mission": mission_json(m)})
+
+
+def reschedule_request_json(r):
+    return {
+        "id": r.id, "task_id": r.task_id, "task_title": r.task.display_title,
+        "requested_by": r.requested_by.full_name, "approver": r.approver.full_name,
+        "old_finish": r.old_end.isoformat() if r.old_end else None,
+        "new_start": r.new_start.isoformat() if r.new_start else None,
+        "new_finish": r.new_end.isoformat(), "reason": r.reason,
+        "status": r.status, "status_label": r.get_status_display(),
+        "decided_by": r.decided_by.full_name if r.decided_by else None,
+        "decision_note": r.decision_note, "created_at": fmt_dt(r.created_at),
+        "decided_at": fmt_dt(r.decided_at) if r.decided_at else None,
+    }
+
+
+@api_view(["GET"])
+def reschedule_requests(request):
+    """Requests waiting for my decision (?box=mine for the ones I sent)."""
+    qs = RescheduleRequest.objects.select_related("task", "requested_by", "approver", "decided_by")
+    if request.GET.get("box") == "mine":
+        qs = qs.filter(requested_by=request.user)
+    else:
+        qs = qs.filter(approver=request.user, status="pending")
+    return ok({"results": [reschedule_request_json(r) for r in qs[:100]]})
+
+
+@api_view(["POST"])
+def reschedule_request_decide(request, pk):
+    r = get_object_or_404(RescheduleRequest.objects.select_related("task", "requested_by", "approver"), pk=pk)
+    decision = (read_json(request).get("decision") or "").lower()
+    if decision not in ("approve", "reject"):
+        raise ApiError("decision must be approve or reject.", field="decision")
+    try:
+        decide_reschedule(r, request.user, decision == "approve", read_json(request).get("note"))
+    except PermissionError as exc:
+        raise ApiError(str(exc), 403)
+    except ValueError as exc:
+        raise ApiError(str(exc))
+    return ok({"detail": f"Request {r.status}.", "request": reschedule_request_json(r),
+               "mission": mission_json(r.task)})
 
 
 @api_view(["POST"])

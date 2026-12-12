@@ -144,5 +144,11 @@ EMAIL_USE_TLS = True
 EMAIL_HOST_USER = 'abdelrhman2350342@gmail.com'
 EMAIL_HOST_PASSWORD = 'lzwx hknw yvsa zpbm'
 DEFAULT_FROM_EMAIL = 'SmartSystem Portal <abdelrhman2350342@gmail.com>'
+
+# Public address used for links inside e-mails. The app runs behind nginx, so
+# request.build_absolute_uri() would produce http://localhost/... links.
+# Override with the SITE_URL environment variable (e.g. for a staging server).
+import os
+SITE_URL = os.environ.get('SITE_URL', 'https://selfservice.smartsystemme.com').rstrip('/')
 # For local testing (Prints to console)
 # EMAIL_BACKEND = 'django.core.mail.backends.console.EmailBackend'

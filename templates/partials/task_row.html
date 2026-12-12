@@ -2,8 +2,10 @@
 <tr class="mission-row">
     <td class="ps-4">
         <a href="{% url 'task_detail' task.id %}" class="fw-semibold task-link">{{ task.title|default:"(no title)" }}</a>
+        <span class="badge rounded-pill ms-1 project-chip" title="Project"><i class="fas fa-folder-open me-1"></i>{% if task.project %}{{ task.project.name }}{% else %}General{% endif %}</span>
         {% if mode == "assignee" and task.status == 'Assigned' %}<span class="badge bg-danger ms-1">NEW</span>{% endif %}
         {% if task.status == 'Reopened' %}<span class="badge bg-danger-subtle text-danger border border-danger-subtle ms-1">REOPENED</span>{% endif %}
+        {% if task.has_pending_reschedule %}<span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle ms-1" title="A reschedule request is waiting for a decision"><i class="fas fa-hourglass-half me-1"></i>RESCHEDULE REQUESTED</span>{% endif %}
         <div>
             <span class="small text-muted desc-hover"
                   data-bs-toggle="popover" data-bs-trigger="hover focus" data-bs-placement="top" data-bs-html="true"
@@ -13,7 +15,7 @@
             </span>
         </div>
         <div class="meta">
-            #{{ task.id }}{% if task.project %} · {{ task.project.name }}{% endif %}
+            #{{ task.id }}
             {% if mode == "supervisor" %} · <span class="text-uppercase fw-bold {% if task.priority|lower == 'high' %}text-danger{% elif task.priority|lower == 'medium' %}text-warning{% else %}text-info{% endif %}">{{ task.priority }}</span>{% endif %}
         </div>
     </td>
@@ -85,8 +87,8 @@
                 {% endif %}
             {% endif %}
             {% if task.can_reschedule and task.status != 'Closed' %}
-            <button class="btn btn-sm btn-outline-primary rounded-pill" title="Reschedule (planned finish)"
-                    onclick="openRescheduleModal('{{ task.id }}', '{{ task.title|default:'(no title)'|escapejs }}', '{{ task.start_plan_date|date:'Y-m-d' }}', '{% if task.end_plan_date %}{{ task.end_plan_date|date:'Y-m-d' }}{% else %}{{ task.deadline|date:'Y-m-d' }}{% endif %}')">
+            <button class="btn btn-sm btn-outline-primary rounded-pill" title="{% if task.reschedule_needs_approval %}Request a new planned finish{% else %}Reschedule (planned finish){% endif %}"
+                    onclick="openRescheduleModal('{{ task.id }}', '{{ task.title|default:'(no title)'|escapejs }}', '{{ task.start_plan_date|date:'Y-m-d' }}', '{% if task.end_plan_date %}{{ task.end_plan_date|date:'Y-m-d' }}{% else %}{{ task.deadline|date:'Y-m-d' }}{% endif %}', {% if task.reschedule_needs_approval %}true{% else %}false{% endif %})">
                 <i class="fas fa-calendar-days"></i>
             </button>
             {% endif %}

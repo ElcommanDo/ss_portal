@@ -5,6 +5,7 @@ from django.contrib.auth.decorators import login_required, user_passes_test
 from django.contrib.auth import login, logout, authenticate
 from django.contrib import messages
 from . import models
+from .task_utils import absolute_url, on_timesheet_logged
 from django.urls import reverse_lazy
 from django.http import HttpResponse
 from decimal import Decimal
@@ -360,6 +361,8 @@ def timesheet_create(request):
                 obj.onsite_Egypt = True
             
             obj.save()
+            if linked_task is not None:
+                on_timesheet_logged(obj, request.user)
             messages.success(request, "Timesheet entry saved successfully!")
             return redirect('home')
 
@@ -3474,9 +3477,7 @@ def assignement_create(request):
 
             subject = f"🚀 New Task Assigned: {assignment.title or (assignment.project.name if assignment.project else 'General Task')}"
 
-            accept_url = request.build_absolute_uri(
-                reverse('accept_mission', kwargs={'pk': assignment.pk})
-            )
+            accept_url = absolute_url(reverse('accept_mission', kwargs={'pk': assignment.pk}))
 
             html_message = render_to_string('mission_notification.html', {
                 'employee': assignment.employee.full_name,
@@ -4617,7 +4618,7 @@ def add_vacations(request):
                 )
         subject = f"🚀 New Vacation Request: {obj.user.username}"
 
-        vacation_url = request.build_absolute_uri(reverse("vacation_requests"))
+        vacation_url = absolute_url(reverse("vacation_requests"))
         html_message = render_to_string('vacation_request_email.html', {
                 'vacation': obj,
                 'vacation_url': vacation_url              
@@ -4662,7 +4663,7 @@ def process_vacation(request):
             'date': vacation.date,
             'duration': vacation.duration,
             'reject_reason': reject_reason if action == 'rejected' else None,
-            'site_url': request.build_absolute_uri(reverse("vacation_requests"))
+            'site_url': absolute_url(reverse("vacation_requests"))
         }
 
         html_content = render_to_string(template, context)

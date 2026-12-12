@@ -56,6 +56,7 @@ urlpatterns = [
     path('tasks/<int:task_id>/close/', task_views.task_close, name="task_close"),
     path('tasks/<int:task_id>/transfer/', task_views.task_transfer, name="task_transfer"),
     path('tasks/<int:task_id>/timesheets/', task_views.task_timesheets, name="task_timesheets"),
+    path('tasks/reschedule-requests/<int:pk>/decide/', task_views.reschedule_decide, name="reschedule_decide"),
     path('notifications/<int:pk>/open/', task_views.notification_open, name="notification_open"),
     path('notifications/read-all/', task_views.notifications_read_all, name="notifications_read_all"),
     path('missions/reminder/<int:task_id>/', views.send_mission_reminder, name='send_mission_reminder'),

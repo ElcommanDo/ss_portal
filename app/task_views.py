@@ -11,24 +11,22 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required, user_passes_test
 from django.core.mail import send_mail
 from django.core.paginator import Paginator
-from django.db.models import Count, Sum
+from django.db.models import Count, Q, Sum
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.template.loader import render_to_string
 from django.urls import reverse, reverse_lazy
 from django.utils import timezone
 from django.utils.dateparse import parse_date
-from django.utils.html import strip_tags
 from django.views.decorators.http import require_POST
 
-from .models import Assignement, CustomUser, Notification, Project
+from .models import Assignement, CustomUser, Notification, Project, RescheduleRequest, TaskActivity
 from .task_utils import (
-    can_manage_tasks, can_reschedule_task, can_supervise_task, can_view_task,
-    grouped_members, log_activity, notify, team_leader_of, visible_employees, visible_teams,
+    absolute_url, can_manage_tasks, can_reschedule_task, can_supervise_task, can_view_task,
+    decide_reschedule, distribute_task, grouped_members, log_activity, notify, notify_creator,
+    on_status_change, reschedule_approver, reschedule_needs_approval, send_assignment,
+    submit_reschedule, team_leader_of, visible_employees, visible_teams,
 )
-from .utils import get_priority_color, get_status_color
-
-STATUS_NOTIFY_EXTRA = ['semad@smartsystemeg.com', 'amustafa@smartsystemeg.com']
 
 
 def _is_ajax(request):
@@ -43,7 +41,8 @@ def _back(request, default="missions_list"):
 
 
 def _task_url(request, task):
-    return request.build_absolute_uri(reverse("task_detail", args=[task.pk]))
+    """Public link for e-mails (settings.SITE_URL — not the proxy's localhost)."""
+    return absolute_url(reverse("task_detail", args=[task.pk]))
 
 
 def _deadline_from(d):
@@ -63,33 +62,9 @@ def _parse_deadline(value):
     return timezone.make_aware(dt) if timezone.is_naive(dt) else dt
 
 
-def _send_assignment_email(request, task, recipient, subject):
-    html = render_to_string('mission_notification.html', {
-        'employee': recipient.full_name,
-        'project': task.project.name if task.project else 'General',
-        'priority': task.priority,
-        'deadline': task.deadline,
-        'body': task.body,
-        'accept_url': request.build_absolute_uri(reverse('accept_mission', kwargs={'pk': task.pk})),
-    })
-    return html, subject
-
-
 def _notify_assignment(request, task, routed_to_team=False):
-    """In-app notification + e-mail to whoever now holds the task."""
-    who = task.employee
-    if routed_to_team:
-        title = f"New team task for {task.team.title.replace('_', ' ')}: {task.display_title}"
-        msg = (f"{task.created_by.full_name} sent a task to your team. "
-               f"Please distribute it to a team member.")
-        subject = f"📥 New Team Task To Distribute: {task.display_title}"
-    else:
-        title = f"New task assigned: {task.display_title}"
-        msg = f"Assigned by {task.created_by.full_name}. Planned finish: {task.end_plan_date or task.deadline:%Y-%m-%d}."
-        subject = f"🚀 New Task Assigned: {task.display_title}"
-    html, subject = _send_assignment_email(request, task, who, subject)
-    return notify(who, title, msg, url=reverse("task_detail", args=[task.pk]), task=task,
-                  email_html=html, email_subject=subject)
+    """In-app notification + e-mail (with the full task details) to whoever now holds the task."""
+    return send_assignment(task, request.user, routed=routed_to_team)
 
 
 def create_task(request, *, employee=None, team=None, title, body, priority, project,
@@ -198,10 +173,27 @@ def missions_list(request):
     created_page = Paginator(created_qs, 10).get_page(request.GET.get("p_created"))
     assigned_page = Paginator(assigned_qs, 10).get_page(request.GET.get("p_assigned"))
 
-    for page in (created_page, assigned_page):
+    # Tasks this user handed over (distributed / transferred) to someone else.
+    forwarded_page = None
+    if manager:
+        forwarded_ids = TaskActivity.objects.filter(author=user).filter(
+            Q(kind="distributed") | Q(kind="comment", message__startswith="Transferred from")
+        ).values("task_id")
+        forwarded_qs = (base.filter(Q(distributed_by=user) | Q(pk__in=forwarded_ids))
+                        .exclude(employee=user).distinct().order_by("-updated_at"))
+        forwarded_page = Paginator(forwarded_qs, 10).get_page(request.GET.get("p_forwarded"))
+
+    pending_ids = set(RescheduleRequest.objects.filter(status="pending")
+                      .values_list("task_id", flat=True))
+    for page in filter(None, (created_page, assigned_page, forwarded_page)):
         for t in page:
             t.can_reschedule = can_reschedule_task(user, t)
             t.can_supervise = can_supervise_task(user, t)
+            t.reschedule_needs_approval = reschedule_needs_approval(user, t)
+            t.has_pending_reschedule = t.pk in pending_ids
+
+    requests_to_decide = (RescheduleRequest.objects.filter(approver=user, status="pending")
+                          .select_related("task", "task__project", "requested_by").order_by("created_at"))
 
     groups = grouped_members(user) if manager else []
     return render(request, "missions_list.html", {
@@ -213,9 +205,11 @@ def missions_list(request):
         "status_filter": status_filter,
         "created_tasks_by_me": created_page,
         "assigned_tasks_to_me": assigned_page,
+        "forwarded_tasks": forwarded_page,
         "projects": Project.objects.filter(is_active=True).order_by("name"),
         "now": timezone.now(),
         "today": timezone.localdate().isoformat(),
+        "requests_to_decide": requests_to_decide,
     })
 
 
@@ -242,6 +236,9 @@ def task_detail(request, task_id):
     if user.pk == task.employee_id and can_manage_tasks(user) and task.status not in ("Completed", "Closed"):
         transfer_targets = visible_employees(user, include_self=False).order_by("full_name")
 
+    reschedule_requests = task.reschedule_requests.select_related("requested_by", "approver", "decided_by")
+    pending_request = next((r for r in reschedule_requests if r.status == "pending"), None)
+
     return render(request, "task_detail.html", {
         "task": task,
         "entries": entries,
@@ -254,6 +251,11 @@ def task_detail(request, task_id):
         "can_supervise": can_supervise_task(user, task),
         "is_assignee": user.pk == task.employee_id,
         "transfer_targets": transfer_targets,
+        "reschedule_needs_approval": reschedule_needs_approval(user, task),
+        "reschedule_approver": reschedule_approver(task),
+        "reschedule_requests": reschedule_requests,
+        "pending_request": pending_request,
+        "can_decide_request": bool(pending_request and pending_request.approver_id == user.pk),
         "now": timezone.now(),
     })
 
@@ -300,22 +302,25 @@ def mission_update(request, mission_id):
         return _back(request)
 
     # Supervisor edits (description / priority / assignee / deadline)
+    new_assignee = None
+    edit_notes = []
     if supervisor and request.POST.get("body") is not None:
-        mission.body = request.POST.get("body", mission.body).strip() or mission.body
-        if request.POST.get("priority"):
+        new_body = request.POST.get("body", mission.body).strip() or mission.body
+        if new_body != mission.body:
+            edit_notes.append("description updated")
+            mission.body = new_body
+        if request.POST.get("priority") and request.POST["priority"] != mission.priority:
+            edit_notes.append(f"priority {mission.priority} → {request.POST['priority']}")
             mission.priority = request.POST["priority"]
         new_emp_id = request.POST.get("employee")
         if new_emp_id and str(new_emp_id) != str(mission.employee_id):
-            new_emp = visible_employees(user).filter(pk=new_emp_id).first()
-            if new_emp is None:
+            new_assignee = visible_employees(user).filter(pk=new_emp_id).first()
+            if new_assignee is None:
                 messages.error(request, "You can only assign tasks to people you can see.")
                 return _back(request)
-            mission.employee = new_emp
-            notify(new_emp, f"Task assigned to you: {mission.display_title}",
-                   f"Re-assigned by {user.full_name}.", url=reverse("task_detail", args=[mission.pk]),
-                   task=mission)
         new_deadline = _parse_deadline(request.POST.get("deadline"))
-        if new_deadline:
+        if new_deadline and new_deadline != mission.deadline:
+            edit_notes.append(f"planned finish → {timezone.localtime(new_deadline).date()}")
             mission.deadline = new_deadline
             mission.end_plan_date = timezone.localtime(new_deadline).date()
 
@@ -341,38 +346,16 @@ def mission_update(request, mission_id):
             mission.actual_end_date = timezone.localdate()
     mission.save()
 
+    if edit_notes:
+        log_activity(mission, user, "edit", "; ".join(edit_notes).capitalize() + ".")
+        notify_creator(mission, user, f"Task edited: {mission.display_title}",
+                       f"{user.full_name} changed: " + "; ".join(edit_notes) + ".", icon="✏️")
+    if new_assignee is not None:
+        distribute_task(mission, user, new_assignee)
+
     if new_status and new_status != old_status:
-        context = {
-            'creator_name': mission.created_by.full_name or mission.created_by.username,
-            'employee_name': mission.employee.full_name or mission.employee.username,
-            'project_name': mission.project.name if mission.project else 'No Project',
-            'priority': (mission.priority or '').upper(),
-            'priority_color': get_priority_color(mission.priority or ''),
-            'deadline': mission.deadline.strftime("%d %B %Y, %I:%M %p"),
-            'new_status': mission.get_status_display().upper(),
-            'status_color': get_status_color(mission.get_status_display()),
-            'body': mission.body,
-            'updated_at': timezone.localtime(mission.updated_at).strftime("%d %B %Y at %I:%M %p"),
-            'mission_detail_url': _task_url(request, mission),
-        }
-        html_message = render_to_string('mission_status_update.html', context)
-        Notification.objects.create(
-            recipient=mission.created_by,
-            title=f"{mission.employee.full_name} set “{mission.display_title}” to {mission.get_status_display()}",
-            url=reverse("task_detail", args=[mission.pk]), task=mission)
-        recipients = [mission.created_by.email] if mission.created_by.email else []
-        recipients += STATUS_NOTIFY_EXTRA
-        try:
-            send_mail(
-                subject=f"🚀 Task Status Updated - {mission.display_title}",
-                message=strip_tags(html_message),
-                from_email=settings.DEFAULT_FROM_EMAIL,
-                recipient_list=recipients,
-                html_message=html_message,
-                fail_silently=False,
-            )
-        except Exception as mail_err:
-            messages.warning(request, f"Status updated, but the notification e-mail failed to send: {mail_err}")
+        if on_status_change(mission, user, old_status) is False:
+            messages.warning(request, "Status updated, but the e-mail to the task creator could not be sent.")
         messages.success(request, f'Task status updated to: {mission.get_status_display()}')
     else:
         messages.success(request, 'Task updated.')
@@ -386,16 +369,20 @@ def mission_update(request, mission_id):
 @require_POST
 def task_close(request, task_id):
     task = get_object_or_404(Assignement, id=task_id)
-    if not can_supervise_task(request.user, task):
+    user = request.user
+    if not can_supervise_task(user, task):
         messages.error(request, 'Only the task creator, the team leader or a manager can close this task.')
         return _back(request)
     if task.status != 'Completed':
         messages.error(request, 'Only a task marked Completed can be closed.')
         return _back(request)
     task.status = 'Closed'
-    task.closed_by = request.user
+    task.closed_by = user
     task.closed_at = timezone.now()
     task.save()
+    log_activity(task, user, "closed", "", "Completed", "Closed")
+    notify_creator(task, user, f"Task closed: {task.display_title}",
+                   f"{user.full_name} reviewed and closed the task.", icon="🔒", accent="#475569")
     messages.success(request, f'Task #{task.id} has been closed.')
     return _back(request)
 
@@ -436,6 +423,10 @@ def task_reopen(request, task_id):
     sent = notify(task.employee, f"Task reopened: {task.display_title}",
                   f"{user.full_name}: {feedback}", url=reverse("task_detail", args=[task.pk]), task=task,
                   email_html=html, email_subject=f"🔁 Task Reopened - {task.display_title}")
+    if task.created_by_id != task.employee_id:
+        notify_creator(task, user, f"Task reopened: {task.display_title}",
+                       f"{user.full_name} reopened the task for {task.employee.full_name}.",
+                       icon="🔁", accent="#dc2626", extra=[("Feedback", feedback)])
     if sent:
         messages.success(request, f"Task reopened and {task.employee.full_name} was notified.")
     else:
@@ -446,11 +437,14 @@ def task_reopen(request, task_id):
 @login_required
 def task_reschedule(request, task_id):
     """
-    Change a task's planned finish (and optionally planned start). Allowed for
-    the assignee on their own task, the creator, the assignee's team leader,
-    and managers/admins.
+    Move a task's planned dates.
+    - Supervisors (creator, the leader who distributed it, managers) change them directly.
+    - The assignee sends a *request*: it goes to the leader who distributed the
+      task (the creator only gets an FYI), or straight to the creator when the
+      task was assigned directly. Nothing changes until it is approved.
     """
-    task = get_object_or_404(Assignement.objects.select_related("employee", "created_by"), id=task_id)
+    task = get_object_or_404(Assignement.objects.select_related("employee", "created_by", "distributed_by"),
+                             id=task_id)
     user = request.user
     ajax = _is_ajax(request) or request.POST.get("format") == "json"
 
@@ -462,57 +456,68 @@ def task_reschedule(request, task_id):
 
     if request.method != "POST":
         return fail("POST required.", 405)
-    if not can_reschedule_task(user, task):
-        return fail("You are not allowed to reschedule this task.", 403)
-    if task.status == 'Closed':
-        return fail("A closed task cannot be rescheduled.")
 
     start_raw = request.POST.get("start_plan_date")
     end_raw = request.POST.get("end_plan_date") or request.POST.get("planned_finish")
-    new_start = parse_date(start_raw) if start_raw else task.start_plan_date
+    new_start = parse_date(start_raw) if start_raw else None
     new_end = parse_date(end_raw) if end_raw else None
     if end_raw and new_end is None:
         return fail("Invalid planned finish date.")
     if start_raw and new_start is None:
         return fail("Invalid planned start date.")
-    if new_end is None:
-        new_end = task.end_plan_date
-    if new_start and new_end and new_end < new_start:
-        return fail("Planned finish cannot be before planned start.")
+    try:
+        outcome, obj = submit_reschedule(task, user, new_start, new_end, request.POST.get("reason"))
+    except PermissionError as exc:
+        return fail(str(exc), 403)
+    except ValueError as exc:
+        return fail(str(exc))
 
-    old_end = task.end_plan_date
-    task.start_plan_date = new_start
-    if new_end:
-        task.end_plan_date = new_end
-        task.deadline = _deadline_from(new_end)
-    task.save()
-
-    reason = (request.POST.get("reason") or "").strip()
-    if old_end != task.end_plan_date:
-        log_activity(task, user, "reschedule", reason, old_end or "-", task.end_plan_date)
-        # tell the other side
-        target = task.created_by if user.pk == task.employee_id else task.employee
-        if target and target.pk != user.pk:
-            msg = f"{user.full_name} moved the planned finish from {old_end or '-'} to {task.end_plan_date}."
-            if reason:
-                msg += f" Reason: {reason}"
-            notify(target, f"Task rescheduled: {task.display_title}", msg,
-                   url=reverse("task_detail", args=[task.pk]), task=task)
-
+    if outcome == "requested":
+        detail = f"Reschedule request sent to {obj.approver.full_name}. The date changes only if they approve."
+    else:
+        detail = f"Task rescheduled — planned finish is now {task.end_plan_date}."
     if ajax:
         return JsonResponse({
-            "ok": True,
+            "ok": True, "outcome": outcome, "detail": detail,
             "start_plan_date": task.start_plan_date.isoformat() if task.start_plan_date else None,
             "end_plan_date": task.end_plan_date.isoformat() if task.end_plan_date else None,
         })
-    messages.success(request, f"Task rescheduled — planned finish is now {task.end_plan_date}.")
+    messages.success(request, detail)
+    return _back(request)
+
+
+@login_required
+@require_POST
+def reschedule_decide(request, pk):
+    """The approver accepts or rejects a reschedule request."""
+    req = get_object_or_404(RescheduleRequest.objects.select_related("task", "requested_by", "approver"), pk=pk)
+    approve = request.POST.get("decision") == "approve"
+    if request.POST.get("decision") not in ("approve", "reject"):
+        messages.error(request, "Choose approve or reject.")
+        return _back(request)
+    try:
+        decide_reschedule(req, request.user, approve, request.POST.get("note"))
+    except PermissionError as exc:
+        messages.error(request, str(exc))
+        return _back(request)
+    except ValueError as exc:
+        messages.warning(request, str(exc))
+        return _back(request)
+    if approve:
+        messages.success(request, f"Approved — the planned finish of “{req.task.display_title}” is now {req.new_end}.")
+    else:
+        messages.success(request, f"Rejected — {req.requested_by.full_name} was told the date stays the same.")
     return _back(request)
 
 
 @login_required
 @require_POST
 def task_transfer(request, task_id):
-    """A leader/manager holding a task hands it to someone they can see (their team for leaders)."""
+    """
+    A leader/manager holding a task distributes it to someone they can see
+    (their own team for leaders). The new assignee gets the task details, the
+    creator is told who it went to, and it is written to the task history.
+    """
     task = get_object_or_404(Assignement, id=task_id)
     user = request.user
     if not (user.pk == task.employee_id and can_manage_tasks(user)):
@@ -527,18 +532,10 @@ def task_transfer(request, task_id):
         return _back(request)
 
     old_employee = task.employee
-    task.employee = new_employee
-    if task.status == 'InProgress':
-        task.status = 'Assigned'
-        task.actual_start_date = None
-    task.save()
-    log_activity(task, user, "comment", f"Transferred from {old_employee.full_name} to {new_employee.full_name}.")
-    html, subject = _send_assignment_email(request, task, new_employee,
-                                           f"🔄 Task Transferred To You: {task.display_title}")
-    notify(new_employee, f"Task assigned to you: {task.display_title}",
-           f"Handed over by {user.full_name}.", url=reverse("task_detail", args=[task.pk]), task=task,
-           email_html=html, email_subject=subject)
-    messages.success(request, f'Task #{task.id} transferred from {old_employee.full_name} to {new_employee.full_name}.')
+    if not distribute_task(task, user, new_employee):
+        messages.warning(request, "Task distributed, but the e-mail to the new assignee could not be sent.")
+    messages.success(request, f'Task #{task.id} distributed from {old_employee.full_name} to {new_employee.full_name}. '
+                              f'{task.created_by.full_name} was informed.')
     return _back(request)
 
 
@@ -613,7 +610,7 @@ def task_sheet_create(request):
                 title += f" ({routed_n} for your team to distribute)"
             html = render_to_string('task_sheet_notification.html', {
                 'employee': receiver, 'assigner': user, 'tasks': tasks,
-                'tasks_url': request.build_absolute_uri(reverse('missions_list')),
+                'tasks_url': absolute_url(reverse('missions_list')),
             })
             for t, routed in items:
                 Notification.objects.create(recipient=receiver, title=f"New task: {t.display_title}",

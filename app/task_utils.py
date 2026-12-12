@@ -2,9 +2,14 @@
 Shared helpers for the Tasks feature: who can see whom, team grouping,
 task permissions and notifications (in-app + e-mail).
 """
+from datetime import datetime, time
+
 from django.conf import settings
 from django.core.mail import send_mail
 from django.db.models import Count, Q
+from django.template.loader import render_to_string
+from django.urls import reverse
+from django.utils import timezone
 
 from .models import Assignement, CustomUser, Notification, TaskActivity, Team
 
@@ -179,3 +184,283 @@ def notify(recipient, title, message="", url="", task=None, email_html=None, ema
 def log_activity(task, author, kind, message="", old_value="", new_value=""):
     return TaskActivity.objects.create(task=task, author=author, kind=kind, message=message,
                                        old_value=str(old_value or ""), new_value=str(new_value or ""))
+
+
+# ---------------------------------------------------------------------------
+# Links in e-mails
+# ---------------------------------------------------------------------------
+def absolute_url(path):
+    """Public URL for e-mails (settings.SITE_URL), never the proxy's localhost."""
+    base = getattr(settings, "SITE_URL", "") or ""
+    return f"{base}{path}"
+
+
+def task_path(task):
+    return reverse("task_detail", args=[task.pk])
+
+
+def _name(user):
+    return (user.full_name or user.username) if user else "-"
+
+
+def _fmt_date(d):
+    return d.strftime("%d %b %Y") if d else "-"
+
+
+def task_details(task):
+    """Label/value rows describing a task, used in every task e-mail."""
+    return [
+        ("Task", f"#{task.pk} · {task.display_title}"),
+        ("Project", task.project.name if task.project else "General"),
+        ("Priority", (task.priority or "").upper() or "-"),
+        ("Status", task.get_status_display()),
+        ("Assigned To", _name(task.employee)),
+        ("Created By", _name(task.created_by)),
+        ("Planned Start", _fmt_date(task.start_plan_date)),
+        ("Planned Finish", _fmt_date(task.end_plan_date or (task.deadline and timezone.localtime(task.deadline).date()))),
+    ]
+
+
+def notify_task(recipient, task, title, message="", *, actor=None, subject=None, headline=None,
+                extra=None, icon="📌", accent="#3b82f6", email=True, button="View Task"):
+    """
+    In-app notification + e-mail about `task` to `recipient`. Skips the person
+    who did the action. Returns None if skipped, else whether the e-mail went out.
+    """
+    if recipient is None or (actor is not None and recipient.pk == actor.pk):
+        return None
+    html = None
+    if email:
+        html = render_to_string("task_update_email.html", {
+            "recipient": recipient, "task": task, "icon": icon, "accent": accent,
+            "headline": headline or title, "message": message,
+            "extra": extra or [], "details": task_details(task),
+            "task_url": absolute_url(task_path(task)), "button": button,
+        })
+    return notify(recipient, title, message, url=task_path(task), task=task,
+                  email_html=html, email_subject=subject or f"{icon} {title}" if email else None)
+
+
+def notify_creator(task, actor, title, message="", **kw):
+    return notify_task(task.created_by, task, title, message, actor=actor, **kw)
+
+
+# ---------------------------------------------------------------------------
+# Assignment (new task / routed to leader / distributed by leader)
+# ---------------------------------------------------------------------------
+def send_assignment(task, actor, *, routed=False, distributed=False):
+    """Tell whoever now holds the task (e-mail with the full task details + notification)."""
+    who = task.employee
+    if routed:
+        title = f"New team task to distribute: {task.display_title}"
+        msg = (f"{_name(task.created_by)} sent this task to your team "
+               f"({task.team.title.replace('_', ' ') if task.team else '-'}). Please distribute it to a team member.")
+        subject = f"📥 New Team Task To Distribute: {task.display_title}"
+    elif distributed:
+        title = f"Task assigned to you: {task.display_title}"
+        msg = f"{_name(actor)} (team leader) assigned you this task, originally created by {_name(task.created_by)}."
+        subject = f"🧭 Task Distributed To You: {task.display_title}"
+    else:
+        title = f"New task assigned: {task.display_title}"
+        msg = f"Assigned by {_name(task.created_by)}."
+        subject = f"🚀 New Task Assigned: {task.display_title}"
+    html = render_to_string("task_assigned_email.html", {
+        "recipient": who, "task": task, "message": msg, "details": task_details(task),
+        "distributed_by": actor if distributed else None,
+        "task_url": absolute_url(task_path(task)),
+        "accept_url": absolute_url(reverse("accept_mission", kwargs={"pk": task.pk})),
+    })
+    return notify(who, title, msg, url=task_path(task), task=task, email_html=html, email_subject=subject)
+
+
+def distribute_task(task, actor, new_employee):
+    """
+    Hand a task to another person (a leader distributing to their team, or a
+    supervisor re-assigning). Logs it, tells the new assignee and the creator.
+    """
+    old = task.employee
+    task.employee = new_employee
+    task.distributed_by = None if actor.pk == task.created_by_id else actor
+    if task.status == "InProgress":
+        task.status = "Assigned"
+        task.actual_start_date = None
+    task.save()
+    task.reschedule_requests.filter(status="pending").update(
+        status="cancelled", decided_at=timezone.now(),
+        decision_note="Cancelled automatically: the task was handed to someone else.")
+    log_activity(task, actor, "distributed",
+                 f"{_name(actor)} assigned the task from {_name(old)} to {_name(new_employee)}.",
+                 _name(old), _name(new_employee))
+    mail_ok = send_assignment(task, actor, distributed=task.distributed_by_id is not None)
+    notify_creator(task, actor, f"Task distributed: {task.display_title}",
+                   f"{_name(actor)} assigned your task to {_name(new_employee)}.",
+                   icon="🧭", extra=[("Previous holder", _name(old)), ("New assignee", _name(new_employee)),
+                                    ("Distributed by", _name(actor))])
+    return mail_ok
+
+
+# ---------------------------------------------------------------------------
+# Status changes, timesheets, edits — always reported to the task creator
+# ---------------------------------------------------------------------------
+def on_status_change(task, actor, old_status):
+    """Log the change and e-mail + notify the task's creator (no fixed extra recipients)."""
+    old_label = dict(Assignement.STATUS_CHOICES).get(old_status, old_status)
+    log_activity(task, actor, "status", "", old_label, task.get_status_display())
+    creator = task.created_by
+    if creator is None or creator.pk == actor.pk:
+        return None
+    from .utils import get_priority_color, get_status_color
+    html = render_to_string("mission_status_update.html", {
+        "creator_name": _name(creator),
+        "employee_name": _name(task.employee),
+        "project_name": task.project.name if task.project else "No Project",
+        "priority": (task.priority or "").upper(),
+        "priority_color": get_priority_color(task.priority or ""),
+        "deadline": timezone.localtime(task.deadline).strftime("%d %B %Y, %I:%M %p") if task.deadline else "-",
+        "new_status": task.get_status_display().upper(),
+        "status_color": get_status_color(task.get_status_display()),
+        "body": task.body,
+        "updated_at": timezone.localtime(task.updated_at).strftime("%d %B %Y at %I:%M %p"),
+        "mission_detail_url": absolute_url(task_path(task)),
+    })
+    return notify(creator, f"{_name(actor)} set “{task.display_title}” to {task.get_status_display()}",
+                  f"Status changed from {old_label} to {task.get_status_display()}.",
+                  url=task_path(task), task=task, email_html=html,
+                  email_subject=f"🚀 Task Status Updated - {task.display_title}")
+
+
+def on_timesheet_logged(entry, actor):
+    task = entry.task
+    if task is None:
+        return None
+    desc = (entry.task_description or "").strip()
+    log_activity(task, actor, "timesheet",
+                 f"{entry.hours}h on {entry.work_date}: {desc[:300]}", "", f"{entry.hours}h")
+    return notify_creator(
+        task, actor, f"{_name(actor)} logged {entry.hours}h on “{task.display_title}”", desc,
+        icon="⏱️", accent="#0ea5e9",
+        subject=f"⏱️ Timesheet logged on task - {task.display_title}",
+        extra=[("Logged by", _name(actor)), ("Work date", _fmt_date(entry.work_date)),
+               ("Hours", str(entry.hours)), ("Entry", entry.title or "-")])
+
+
+# ---------------------------------------------------------------------------
+# Reschedule requests
+# ---------------------------------------------------------------------------
+def reschedule_approver(task):
+    """The leader who distributed the task decides; otherwise the task's creator."""
+    if task.distributed_by_id and task.distributed_by_id != task.employee_id:
+        return task.distributed_by
+    return task.created_by
+
+
+def reschedule_needs_approval(user, task):
+    """The assignee asks; supervisors (creator, distributing leader, managers) change directly."""
+    if can_supervise_task(user, task):
+        return False
+    approver = reschedule_approver(task)
+    return user.pk == task.employee_id and approver is not None and approver.pk != user.pk
+
+
+def apply_reschedule(task, actor, new_start, new_end, reason=""):
+    old_end = task.end_plan_date
+    task.start_plan_date = new_start
+    task.end_plan_date = new_end
+    task.deadline = timezone.make_aware(datetime.combine(new_end, time(23, 59)))
+    task.save()
+    if old_end != new_end:
+        log_activity(task, actor, "reschedule", reason, old_end or "-", new_end)
+    return old_end
+
+
+def submit_reschedule(task, user, new_start, new_end, reason=""):
+    """
+    Returns ("applied", old_end) when `user` may change the dates directly, or
+    ("requested", RescheduleRequest) when the change needs approval.
+    Raises ValueError (bad input) or PermissionError.
+    """
+    from .models import RescheduleRequest
+    if not can_reschedule_task(user, task):
+        raise PermissionError("You are not allowed to reschedule this task.")
+    if task.status == "Closed":
+        raise ValueError("A closed task cannot be rescheduled.")
+    if new_end is None:
+        raise ValueError("Choose the new planned finish date.")
+    new_start = new_start or task.start_plan_date
+    if new_start and new_end < new_start:
+        raise ValueError("Planned finish cannot be before planned start.")
+    reason = (reason or "").strip()
+
+    if not reschedule_needs_approval(user, task):
+        old_end = apply_reschedule(task, user, new_start, new_end, reason)
+        if old_end != new_end:
+            msg = f"{_name(user)} moved the planned finish from {_fmt_date(old_end)} to {_fmt_date(new_end)}."
+            if reason:
+                msg += f" Reason: {reason}"
+            for person in {task.employee, task.created_by}:
+                notify_task(person, task, f"Task rescheduled: {task.display_title}", msg, actor=user,
+                            icon="📅", accent="#6366f1")
+        return "applied", old_end
+
+    if not reason:
+        raise ValueError("Please write the reason for the new date.")
+    if task.reschedule_requests.filter(status="pending").exists():
+        raise ValueError("A reschedule request for this task is already waiting for a decision.")
+    approver = reschedule_approver(task)
+    req = RescheduleRequest.objects.create(
+        task=task, requested_by=user, approver=approver,
+        old_start=task.start_plan_date, old_end=task.end_plan_date,
+        new_start=new_start, new_end=new_end, reason=reason)
+    log_activity(task, user, "reschedule_request",
+                 f"Asked {_name(approver)}: {reason}", task.end_plan_date or "-", new_end)
+    rows = [("Requested by", _name(user)), ("Current planned finish", _fmt_date(task.end_plan_date)),
+            ("Requested planned finish", _fmt_date(new_end)), ("Reason", reason)]
+    notify_task(approver, task, f"Reschedule request: {task.display_title}",
+                f"{_name(user)} asks to move the planned finish to {_fmt_date(new_end)}. "
+                f"Open the task to approve or reject.",
+                icon="🗓️", accent="#f59e0b", extra=rows, button="Review Request",
+                subject=f"🗓️ Reschedule Request - {task.display_title}")
+    if task.created_by_id != approver.pk:
+        notify_task(task.created_by, task, f"Reschedule requested (for your information): {task.display_title}",
+                    f"{_name(user)} asked {_name(approver)} (team leader) to move the planned finish to "
+                    f"{_fmt_date(new_end)}. The team leader will decide.",
+                    actor=user, icon="ℹ️", accent="#64748b", extra=rows,
+                    subject=f"ℹ️ Reschedule Requested - {task.display_title}")
+    return "requested", req
+
+
+def decide_reschedule(req, user, approve, note=""):
+    """Approve or reject a pending request. Only its approver may decide."""
+    if req.status != "pending":
+        raise ValueError("This request was already handled.")
+    if user.pk != req.approver_id:
+        raise PermissionError("Only the person the request was sent to can decide on it.")
+    task = req.task
+    note = (note or "").strip()
+    req.status = "approved" if approve else "rejected"
+    req.decided_by = user
+    req.decided_at = timezone.now()
+    req.decision_note = note
+    req.save()
+    if approve:
+        apply_reschedule(task, user, req.new_start or task.start_plan_date, req.new_end,
+                         f"Approved request from {_name(req.requested_by)}: {req.reason}"
+                         + (f" — {note}" if note else ""))
+    else:
+        log_activity(task, user, "reschedule_rejected",
+                     f"Rejected request from {_name(req.requested_by)}" + (f": {note}" if note else "."),
+                     req.old_end or "-", req.new_end)
+    verdict = "approved" if approve else "rejected"
+    rows = [("Requested planned finish", _fmt_date(req.new_end)), ("Decision", verdict.capitalize()),
+            ("Decided by", _name(user))] + ([("Note", note)] if note else [])
+    notify_task(req.requested_by, task, f"Reschedule {verdict}: {task.display_title}",
+                (f"Your new planned finish is {_fmt_date(req.new_end)}." if approve
+                 else f"The planned finish stays {_fmt_date(task.end_plan_date)}."),
+                actor=user, icon="✅" if approve else "⛔", accent="#16a34a" if approve else "#dc2626",
+                extra=rows, subject=f"{'✅' if approve else '⛔'} Reschedule {verdict.capitalize()} - {task.display_title}")
+    if task.created_by_id not in (user.pk, req.requested_by_id):
+        notify_task(task.created_by, task, f"Reschedule {verdict} by {_name(user)}: {task.display_title}",
+                    f"{_name(user)} {verdict} {_name(req.requested_by)}'s request to move the planned finish "
+                    f"to {_fmt_date(req.new_end)}.",
+                    actor=user, icon="ℹ️", accent="#64748b", extra=rows)
+    return req

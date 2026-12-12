@@ -7,12 +7,13 @@ from django.urls import reverse
 from django.utils import timezone
 
 from .api_auth import make_token
-from .models import (Assignement, CustomUser, Notification, Project, TaskActivity, Team,
-                     Timesheet, TimesheetEntry)
+from .models import (Assignement, CustomUser, Notification, Project, RescheduleRequest, TaskActivity,
+                     Team, Timesheet, TimesheetEntry)
 from .task_utils import grouped_members, visible_employees
 
 
-@override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
+@override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+                   SITE_URL="https://portal.example.com")
 class TasksTestBase(TestCase):
     @classmethod
     def setUpTestData(cls):
@@ -169,15 +170,17 @@ class TaskPagesTests(TasksTestBase):
 
 
 class RescheduleReopenTests(TasksTestBase):
-    def test_assignee_can_reschedule_own_task_and_creator_notified(self):
+    def test_assignee_reschedule_becomes_request_to_creator(self):
         t = self.task(self.eng1, creator=self.lead)
+        old_end = t.end_plan_date
         self.client.force_login(self.eng1)
         self.client.post(reverse("task_reschedule", args=[t.id]), {"end_plan_date": "2026-12-30", "reason": "blocked"})
         t.refresh_from_db()
-        self.assertEqual(t.end_plan_date, date(2026, 12, 30))
-        self.assertEqual(timezone.localtime(t.deadline).date(), date(2026, 12, 30))
+        self.assertEqual(t.end_plan_date, old_end)  # nothing changes until approved
+        req = RescheduleRequest.objects.get(task=t)
+        self.assertEqual((req.status, req.approver, req.new_end), ("pending", self.lead, date(2026, 12, 30)))
         self.assertTrue(Notification.objects.filter(recipient=self.lead, task=t).exists())
-        self.assertTrue(TaskActivity.objects.filter(task=t, kind="reschedule", message="blocked").exists())
+        self.assertTrue(TaskActivity.objects.filter(task=t, kind="reschedule_request").exists())
 
     def test_leader_can_reschedule_team_members_task(self):
         t = self.task(self.eng1, creator=self.admin)
@@ -316,7 +319,11 @@ class ApiTests(TasksTestBase):
         r = self.api(self.lead, "post", f"missions/{t.id}/reopen/", {"feedback": "redo"})
         self.assertEqual(r.status_code, 200, r.content)
         r = self.api(self.eng1, "post", f"missions/{t.id}/reschedule/", {"planned_finish": "2026-12-31"})
-        self.assertEqual(r.status_code, 200, r.content)
+        self.assertEqual(r.status_code, 400, r.content)  # a request needs a reason
+        r = self.api(self.eng1, "post", f"missions/{t.id}/reschedule/", {"planned_finish": "2026-12-31",
+                                                                       "reason": "need data"})
+        self.assertEqual(r.status_code, 201, r.content)
+        self.assertEqual(r.json()["outcome"], "requested")
         r = self.api(self.eng1, "get", "notifications/")
         self.assertEqual(r.json()["unread_count"], 1)
         nid = r.json()["results"][0]["id"]
@@ -341,3 +348,247 @@ class ApiTests(TasksTestBase):
         self.assertNotIn("summary_status", r.json()["results"][0])
         r = self.api(self.eng1, "get", f"timesheets/{ts.id}/entries/")
         self.assertEqual(r.status_code, 200, r.content)
+
+
+class CreatorNotificationTests(TasksTestBase):
+    """Item 1 + 2: every change reaches the task creator (only), with public links."""
+
+    def test_status_change_emails_only_the_creator_with_public_link(self):
+        t = self.task(self.eng1, creator=self.lead, title="Status job")
+        self.client.force_login(self.eng1)
+        self.client.post(reverse("mission_update", args=[t.id]), {"status": "InProgress"})
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, [self.lead.email])
+        html = mail.outbox[0].alternatives[0][0]
+        self.assertIn(f"https://portal.example.com/tasks/{t.id}/", html)
+        self.assertNotIn("testserver", html)
+        self.assertNotIn("semad", " ".join(mail.outbox[0].to))
+        self.assertTrue(Notification.objects.filter(recipient=self.lead, task=t).exists())
+        self.assertTrue(TaskActivity.objects.filter(task=t, kind="status", new_value="In Progress").exists())
+
+    def test_creator_changing_own_task_gets_no_mail(self):
+        t = self.task(self.eng1, creator=self.eng1)
+        self.client.force_login(self.eng1)
+        self.client.post(reverse("mission_update", args=[t.id]), {"status": "InProgress"})
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_timesheet_on_task_notifies_creator(self):
+        t = self.task(self.eng1, creator=self.lead, title="Logged job")
+        self.client.force_login(self.eng1)
+        self.client.post(reverse("add_timesheet"), {
+            "project": self.project.id, "task_description": "wrote the API", "task_type": "Delivery",
+            "work_date_logged": date.today().isoformat(), "start_time": "09:00", "end_time": "12:00",
+            "task": t.id,
+        })
+        self.assertEqual(TimesheetEntry.objects.get(user=self.eng1).task, t)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, [self.lead.email])
+        self.assertIn("wrote the API", mail.outbox[0].alternatives[0][0])
+        self.assertIn("https://portal.example.com/tasks/", mail.outbox[0].alternatives[0][0])
+        n = Notification.objects.get(recipient=self.lead, task=t)
+        self.assertIn("3", n.title)
+        self.assertTrue(TaskActivity.objects.filter(task=t, kind="timesheet").exists())
+
+    def test_timesheet_without_task_sends_nothing(self):
+        self.client.force_login(self.eng1)
+        self.client.post(reverse("add_timesheet"), {
+            "project": self.project.id, "task_description": "misc", "task_type": "Delivery",
+            "work_date_logged": date.today().isoformat(), "start_time": "09:00", "end_time": "10:00",
+        })
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_assignment_email_has_public_view_task_link(self):
+        self.client.force_login(self.admin)
+        self.client.post(reverse("missions_list"), {"employee": self.eng1.id, "title": "Linked", "project": self.project.id,
+                                                    "end_plan_date": "2026-12-20"})
+        t = Assignement.objects.get(title="Linked")
+        html = mail.outbox[0].alternatives[0][0]
+        self.assertIn(f"https://portal.example.com/tasks/{t.id}/", html)
+        self.assertIn("P1", html)
+        self.assertNotIn("testserver", html)
+
+    def test_leader_edit_notifies_creator(self):
+        t = self.task(self.eng1, creator=self.admin)
+        self.client.force_login(self.lead)
+        self.client.post(reverse("mission_update", args=[t.id]), {"body": "clearer scope", "priority": "medium"})
+        self.assertTrue(Notification.objects.filter(recipient=self.admin, task=t, title__startswith="Task edited").exists())
+        self.assertTrue(TaskActivity.objects.filter(task=t, kind="edit").exists())
+
+
+class DistributionTests(TasksTestBase):
+    """Item 3: leader distributes a team task — creator and new assignee are told, and it is logged."""
+
+    def test_leader_distribution_notifies_creator_and_assignee(self):
+        self.client.force_login(self.admin)
+        self.client.post(reverse("missions_list"), {"team": self.tech.id, "title": "Team job",
+                                                    "project": self.project.id, "end_plan_date": "2026-12-20"})
+        t = Assignement.objects.get(title="Team job")
+        mail.outbox.clear()
+        self.client.force_login(self.lead)
+        self.client.post(reverse("task_transfer", args=[t.id]), {"new_employee": self.eng2.id})
+        t.refresh_from_db()
+        self.assertEqual((t.employee, t.distributed_by), (self.eng2, self.lead))
+        to = sorted(m.to[0] for m in mail.outbox)
+        self.assertEqual(to, sorted([self.admin.email, self.eng2.email]))
+        eng_mail = next(m for m in mail.outbox if m.to == [self.eng2.email])
+        self.assertIn("Team job", eng_mail.alternatives[0][0])
+        self.assertIn("P1", eng_mail.alternatives[0][0])
+        self.assertIn("Tech Leader", eng_mail.alternatives[0][0])
+        self.assertTrue(Notification.objects.filter(recipient=self.admin, task=t, title__startswith="Task distributed").exists())
+        self.assertTrue(Notification.objects.filter(recipient=self.eng2, task=t).exists())
+        act = TaskActivity.objects.get(task=t, kind="distributed")
+        self.assertEqual((act.old_value, act.new_value, act.author), ("Tech Leader", "Eng2", self.lead))
+        r = self.client.get(reverse("task_detail", args=[t.id]))
+        self.assertContains(r, "Distributed By")
+
+
+class RescheduleRequestTests(TasksTestBase):
+    """Item 5: the assignee asks; the distributing leader (or the creator) decides."""
+
+    def post_request(self, t, user, end="2026-12-28", reason="waiting for client data"):
+        self.client.force_login(user)
+        return self.client.post(reverse("task_reschedule", args=[t.id]),
+                                {"end_plan_date": end, "reason": reason, "format": "json"})
+
+    def test_direct_task_request_goes_to_creator_only(self):
+        t = self.task(self.eng1, creator=self.admin)
+        r = self.post_request(t, self.eng1)
+        self.assertEqual(r.json()["outcome"], "requested")
+        req = RescheduleRequest.objects.get(task=t)
+        self.assertEqual(req.approver, self.admin)
+        self.assertEqual([m.to for m in mail.outbox], [[self.admin.email]])
+        self.assertFalse(Notification.objects.filter(recipient=self.lead).exists())  # team leader not involved
+
+    def test_distributed_task_request_goes_to_leader_creator_gets_fyi(self):
+        t = self.task(self.lead, creator=self.admin, team=self.tech)
+        self.client.force_login(self.lead)
+        self.client.post(reverse("task_transfer", args=[t.id]), {"new_employee": self.eng1.id})
+        mail.outbox.clear()
+        Notification.objects.all().delete()
+        self.post_request(t, self.eng1)
+        req = RescheduleRequest.objects.get(task=t)
+        self.assertEqual(req.approver, self.lead)
+        self.assertTrue(Notification.objects.filter(recipient=self.lead, title__startswith="Reschedule request").exists())
+        self.assertTrue(Notification.objects.filter(recipient=self.admin, title__contains="for your information").exists())
+        self.assertEqual(sorted(m.to[0] for m in mail.outbox), sorted([self.lead.email, self.admin.email]))
+
+        # creator cannot decide — it is the leader's call
+        self.client.force_login(self.admin)
+        self.client.post(reverse("reschedule_decide", args=[req.id]), {"decision": "approve"})
+        req.refresh_from_db()
+        self.assertEqual(req.status, "pending")
+
+        # leader approves -> dates change, engineer told, creator gets FYI
+        Notification.objects.all().delete()
+        self.client.force_login(self.lead)
+        self.client.post(reverse("reschedule_decide", args=[req.id]), {"decision": "approve", "note": "ok"})
+        req.refresh_from_db()
+        t.refresh_from_db()
+        self.assertEqual((req.status, req.decided_by), ("approved", self.lead))
+        self.assertEqual(t.end_plan_date, date(2026, 12, 28))
+        self.assertEqual(timezone.localtime(t.deadline).date(), date(2026, 12, 28))
+        self.assertTrue(Notification.objects.filter(recipient=self.eng1, title__startswith="Reschedule approved").exists())
+        self.assertTrue(Notification.objects.filter(recipient=self.admin, title__startswith="Reschedule approved").exists())
+        self.assertTrue(TaskActivity.objects.filter(task=t, kind="reschedule").exists())
+
+    def test_reject_keeps_dates(self):
+        t = self.task(self.eng1, creator=self.lead)
+        old_end = t.end_plan_date
+        self.post_request(t, self.eng1)
+        req = RescheduleRequest.objects.get(task=t)
+        self.client.force_login(self.lead)
+        self.client.post(reverse("reschedule_decide", args=[req.id]), {"decision": "reject", "note": "no slack left"})
+        req.refresh_from_db()
+        t.refresh_from_db()
+        self.assertEqual(req.status, "rejected")
+        self.assertEqual(t.end_plan_date, old_end)
+        n = Notification.objects.get(recipient=self.eng1, title__startswith="Reschedule rejected")
+        self.assertTrue(TaskActivity.objects.filter(task=t, kind="reschedule_rejected", message__contains="no slack").exists())
+
+    def test_reason_required_and_one_pending_at_a_time(self):
+        t = self.task(self.eng1, creator=self.lead)
+        r = self.post_request(t, self.eng1, reason="")
+        self.assertEqual(r.status_code, 400)
+        self.post_request(t, self.eng1)
+        r = self.post_request(t, self.eng1, end="2026-12-29")
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(RescheduleRequest.objects.filter(task=t).count(), 1)
+
+    def test_creator_reschedules_directly(self):
+        t = self.task(self.eng1, creator=self.lead)
+        r = self.post_request(t, self.lead, reason="")
+        self.assertEqual(r.json()["outcome"], "applied")
+        t.refresh_from_db()
+        self.assertEqual(t.end_plan_date, date(2026, 12, 28))
+        self.assertTrue(Notification.objects.filter(recipient=self.eng1, title__startswith="Task rescheduled").exists())
+
+    def test_tasks_page_shows_project_and_requests_panel(self):
+        t = self.task(self.eng1, creator=self.lead, project=self.project, title="Panel job")
+        self.post_request(t, self.eng1)
+        self.client.force_login(self.lead)
+        r = self.client.get(reverse("missions_list"))
+        self.assertContains(r, "Reschedule requests waiting for you")
+        self.assertContains(r, "project-chip")
+        self.assertContains(r, "RESCHEDULE REQUESTED")
+        self.client.force_login(self.eng1)
+        r = self.client.get(reverse("task_detail", args=[t.id]))
+        self.assertContains(r, "Request pending")
+
+    def test_api_request_and_decide(self):
+        t = self.task(self.eng1, creator=self.lead)
+        h = lambda u: {"HTTP_AUTHORIZATION": f"Token {make_token(u)}"}
+        r = self.client.post(f"/api/v1/missions/{t.id}/reschedule/",
+                             json.dumps({"planned_finish": "2026-12-27", "reason": "vendor late"}),
+                             content_type="application/json", **h(self.eng1))
+        self.assertEqual(r.status_code, 201, r.content)
+        r = self.client.get("/api/v1/reschedule-requests/", **h(self.lead))
+        rid = r.json()["results"][0]["id"]
+        r = self.client.post(f"/api/v1/reschedule-requests/{rid}/decide/", json.dumps({"decision": "approve"}),
+                             content_type="application/json", **h(self.lead))
+        self.assertEqual(r.status_code, 200, r.content)
+        t.refresh_from_db()
+        self.assertEqual(t.end_plan_date, date(2026, 12, 27))
+
+    def test_api_timesheet_with_task_notifies_creator(self):
+        t = self.task(self.eng1, creator=self.lead)
+        r = self.client.post("/api/v1/entries/", json.dumps({
+            "project": self.project.id, "work_date": date.today().isoformat(), "task_type": "Delivery",
+            "task_description": "mobile log", "start_time": "09:00", "end_time": "10:00", "task_id": t.id}),
+            content_type="application/json", HTTP_AUTHORIZATION=f"Token {make_token(self.eng1)}")
+        self.assertEqual(r.status_code, 201, r.content)
+        self.assertTrue(Notification.objects.filter(recipient=self.lead, task=t).exists())
+
+
+class ForwardedByMeTests(TasksTestBase):
+    def test_forwarded_section_lists_tasks_i_transferred(self):
+        t = self.task(self.lead, creator=self.admin, team=self.tech, title="Handed over")
+        kept = self.task(self.lead, creator=self.admin, title="Still mine")
+        other = self.task(self.eng2, creator=self.admin, title="Not mine")
+        self.client.force_login(self.lead)
+        self.client.post(reverse("task_transfer", args=[t.id]), {"new_employee": self.eng1.id})
+        r = self.client.get(reverse("missions_list"))
+        self.assertContains(r, "Forwarded by Me")
+        forwarded = [x.title for x in r.context["forwarded_tasks"]]
+        self.assertEqual(forwarded, ["Handed over"])
+        self.assertNotIn(kept.title, forwarded)
+        self.assertNotIn(other.title, forwarded)
+
+    def test_forwarded_includes_legacy_transfers_and_hidden_for_engineers(self):
+        t = self.task(self.eng1, creator=self.admin, title="Old transfer")
+        TaskActivity.objects.create(task=t, author=self.lead, kind="comment",
+                                    message="Transferred from Tech Leader to Eng1.")
+        self.client.force_login(self.lead)
+        r = self.client.get(reverse("missions_list"))
+        self.assertEqual([x.title for x in r.context["forwarded_tasks"]], ["Old transfer"])
+        self.client.force_login(self.eng1)
+        r = self.client.get(reverse("missions_list"))
+        self.assertIsNone(r.context["forwarded_tasks"])
+        self.assertNotContains(r, "Forwarded by Me")
+
+    def test_task_taken_back_leaves_the_list(self):
+        t = self.task(self.lead, creator=self.admin, team=self.tech)
+        self.client.force_login(self.lead)
+        self.client.post(reverse("task_transfer", args=[t.id]), {"new_employee": self.eng1.id})
+        Assignement.objects.filter(pk=t.pk).update(employee=self.lead)
+        r = self.client.get(reverse("missions_list"))
+        self.assertEqual(len(r.context["forwarded_tasks"]), 0)

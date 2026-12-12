@@ -138,6 +138,11 @@ window.EmployeePicker = (function () {
         search.value = '';
         document.getElementById('epTitle').innerHTML = `<i class="fas fa-user-check me-2 text-info"></i>${esc(opts.title || (opts.multiple ? 'Choose employees' : 'Choose employee'))}`;
         render();
+        // When opened from inside a Bootstrap modal (e.g. Quick Add), that modal's
+        // focus trap pulls focus back and the search box cannot be typed in.
+        // Living inside the open modal keeps the picker within the trap.
+        const host = document.querySelector('.modal.show') || document.body;
+        if (backdrop.parentElement !== host) host.appendChild(backdrop);
         backdrop.classList.add('show');
         backdrop.setAttribute('aria-hidden', 'false');
         setTimeout(() => search.focus(), 120);
@@ -146,6 +151,7 @@ window.EmployeePicker = (function () {
     function close() {
         backdrop.classList.remove('show');
         backdrop.setAttribute('aria-hidden', 'true');
+        if (backdrop.parentElement !== document.body) document.body.appendChild(backdrop);
     }
 
     body.addEventListener('click', e => {
@@ -164,7 +170,9 @@ window.EmployeePicker = (function () {
     document.getElementById('epDone').addEventListener('click', finish);
     document.getElementById('epClear').addEventListener('click', () => { selected.clear(); render(); });
     backdrop.addEventListener('click', e => { if (e.target === backdrop) close(); });
-    document.addEventListener('keydown', e => { if (e.key === 'Escape' && backdrop.classList.contains('show')) close(); });
+    document.addEventListener('keydown', e => {
+        if (e.key === 'Escape' && backdrop.classList.contains('show')) { e.stopPropagation(); e.preventDefault(); close(); }
+    }, true);
 
     function nameOf(id) {
         for (const g of (window.PICKER_GROUPS || [])) {

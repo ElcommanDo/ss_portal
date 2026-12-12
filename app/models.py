@@ -271,6 +271,10 @@ class Assignement(models.Model):
                                    related_name="closed_assignements",
                                    help_text="Only the task's creator (or an admin) can close it")
     closed_at = models.DateTimeField(null=True, blank=True)
+    distributed_by = models.ForeignKey(CustomUser, on_delete=models.SET_NULL, null=True, blank=True,
+                                       related_name="distributed_assignements",
+                                       verbose_name="Distributed By",
+                                       help_text="Team leader who handed this task to the current assignee")
 
     OPEN_STATUSES = ('Assigned', 'InProgress', 'Reopened', 'Pending')
 
@@ -292,6 +296,13 @@ class TaskActivity(models.Model):
         ('reopen', 'Reopened'),
         ('reschedule', 'Rescheduled'),
         ('routed', 'Routed to team leader'),
+        ('distributed', 'Distributed'),
+        ('status', 'Status changed'),
+        ('timesheet', 'Timesheet logged'),
+        ('edit', 'Edited'),
+        ('reschedule_request', 'Reschedule requested'),
+        ('reschedule_rejected', 'Reschedule rejected'),
+        ('closed', 'Closed'),
         ('comment', 'Comment'),
     ]
 
@@ -306,6 +317,41 @@ class TaskActivity(models.Model):
     class Meta:
         ordering = ['-created_at']
         verbose_name_plural = "Task Activities"
+
+
+class RescheduleRequest(models.Model):
+    """
+    An assignee asks to move a task's planned dates. The approver is the team
+    leader who distributed the task (if any), otherwise the task's creator.
+    """
+
+    STATUS_CHOICES = [
+        ('pending', 'Pending'),
+        ('approved', 'Approved'),
+        ('rejected', 'Rejected'),
+        ('cancelled', 'Cancelled'),
+    ]
+
+    task = models.ForeignKey(Assignement, on_delete=models.CASCADE, related_name="reschedule_requests")
+    requested_by = models.ForeignKey(CustomUser, on_delete=models.CASCADE, related_name="reschedule_requests_made")
+    approver = models.ForeignKey(CustomUser, on_delete=models.CASCADE, related_name="reschedule_requests_to_decide")
+    old_start = models.DateField(null=True, blank=True)
+    old_end = models.DateField(null=True, blank=True)
+    new_start = models.DateField(null=True, blank=True)
+    new_end = models.DateField()
+    reason = models.TextField()
+    status = models.CharField(max_length=12, choices=STATUS_CHOICES, default='pending')
+    decided_by = models.ForeignKey(CustomUser, on_delete=models.SET_NULL, null=True, blank=True,
+                                   related_name="reschedule_requests_decided")
+    decision_note = models.TextField(blank=True, default='')
+    created_at = models.DateTimeField(auto_now_add=True)
+    decided_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"Reschedule #{self.pk} for task #{self.task_id} ({self.status})"
 
 
 class Notification(models.Model):

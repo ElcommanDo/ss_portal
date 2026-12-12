@@ -73,3 +73,10 @@ class NotificationAdmin(admin.ModelAdmin):
 class TaskActivityAdmin(admin.ModelAdmin):
     list_display = ('task', 'kind', 'author', 'created_at')
     list_filter = ('kind',)
+
+
+@admin.register(models.RescheduleRequest)
+class RescheduleRequestAdmin(admin.ModelAdmin):
+    list_display = ("task", "requested_by", "approver", "old_end", "new_end", "status", "created_at", "decided_by")
+    list_filter = ("status",)
+    search_fields = ("task__title", "requested_by__full_name", "approver__full_name", "reason")
