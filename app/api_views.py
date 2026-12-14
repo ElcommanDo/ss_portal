@@ -41,6 +41,7 @@ from .api_auth import (
     register_login_failure,
 )
 from .models import (
+    ActivityType,
     Assignement,
     CustomUser,
     EmployeeKPI,
@@ -55,6 +56,10 @@ from .models import (
 )
 from .utils import get_priority_color, get_status_color
 from .task_utils import (
+    add_comment,
+    change_status,
+    render_comment,
+    status_options,
     absolute_url,
     can_reschedule_task,
     can_supervise_task,
@@ -201,6 +206,8 @@ def entry_json(e):
         "user": user_brief(e.user) if "user" in getattr(e, "_state").fields_cache else None,
         "project": project_brief(e.project),
         "task_type": e.task_type,
+        "activity_type": ({"id": e.activity_type_id, "name": e.activity_type.name}
+                          if e.activity_type_id else None),
         "task_description": e.task_description,
         "hours": num(e.hours),
         "work_date": fmt_d(e.work_date),
@@ -400,6 +407,7 @@ def meta(request):
     u = request.user
     data = {
         "task_types": TASK_TYPES,
+        "activity_types": [{"id": a.pk, "name": a.name} for a in ActivityType.objects.filter(is_active=True)],
         "entry_projects": [project_brief(p) for p in allowed_entry_projects(u).order_by("name")],
         "mission_statuses": MISSION_STATUSES,
         "mission_priorities": MISSION_PRIORITIES,
@@ -591,6 +599,11 @@ def _create_entry(request):
     task_type = data.get("task_type") or "Delivery"
     if task_type not in TASK_TYPE_VALUES:
         raise ApiError("Invalid task type.", field="task_type")
+    activity_type = None
+    if data.get("activity_type"):
+        activity_type = ActivityType.objects.filter(pk=int_or_none(data.get("activity_type")), is_active=True).first()
+        if activity_type is None:
+            raise ApiError("Invalid activity type.", field="activity_type")
     description = (data.get("task_description") or "").strip()
     if not description:
         raise ApiError("Task description is required.", field="task_description")
@@ -629,6 +642,7 @@ def _create_entry(request):
             task_description=description,
             hours=hours,
             task_type=task_type,
+            activity_type=activity_type,
             time_sheet=timesheet,
             is_scheduled=is_scheduled,
             time_start=start,
@@ -676,6 +690,14 @@ def entry_detail(request, pk):
         if data["task_type"] not in TASK_TYPE_VALUES:
             raise ApiError("Invalid task type.", field="task_type")
         e.task_type = data["task_type"]
+    if "activity_type" in data:
+        if data["activity_type"]:
+            at = ActivityType.objects.filter(pk=int_or_none(data["activity_type"])).first()
+            if at is None:
+                raise ApiError("Invalid activity type.", field="activity_type")
+            e.activity_type = at
+        else:
+            e.activity_type = None
     if data.get("project"):
         project = allowed_entry_projects(u).filter(pk=int_or_none(data["project"])).first()
         if project is None and int_or_none(data["project"]) != e.project_id:
@@ -861,7 +883,56 @@ def mission_detail(request, pk):
     data["reschedule_requests"] = [reschedule_request_json(r) for r in
                                    m.reschedule_requests.select_related("requested_by", "approver", "decided_by")]
     data["can_reopen"] = can_supervise_task(request.user, m) and m.status in ("Completed", "Closed")
+    data["status_options"] = [{"value": v, "label": l} for v, l in status_options(request.user, m)]
+    data["comments"] = [comment_json(c) for c in
+                        m.comments.select_related("author").prefetch_related("mentions")]
     return ok(data)
+
+
+def comment_json(c):
+    return {
+        "id": c.pk,
+        "body": c.body,
+        "html": str(render_comment(c.body, [u.username for u in c.mentions.all()])),
+        "author": user_brief(c.author) if c.author_id else None,
+        "mentions": [user_brief(u) for u in c.mentions.all()],
+        "created_at": fmt_dt(c.created_at),
+    }
+
+
+@api_view(["GET", "POST"])
+def mission_comments(request, pk):
+    """Task chat. GET lists the messages; POST {"body": "... @username ..."} posts one."""
+    m = get_object_or_404(Assignement.objects.select_related("employee", "created_by", "distributed_by"), pk=pk)
+    if not can_view_task(request.user, m):
+        raise ApiError("You do not have permission to view this mission.", 403)
+    if request.method == "POST":
+        try:
+            c, failures = add_comment(m, request.user, read_json(request).get("body"))
+        except ValueError as exc:
+            raise ApiError(str(exc), field="body")
+        return ok({"detail": "Message posted.", "comment": comment_json(c), "email_failures": failures}, status=201)
+    return ok({"comments": [comment_json(c) for c in
+                            m.comments.select_related("author").prefetch_related("mentions")]})
+
+
+@api_view(["POST"])
+def mission_set_status(request, pk):
+    """Any allowed status with notes: {"status": "Pending", "note": "waiting for the client"}."""
+    m = get_object_or_404(Assignement.objects.select_related("employee", "created_by", "project"), pk=pk)
+    data = read_json(request)
+    try:
+        change_status(m, request.user, data.get("status") or "", data.get("note"))
+    except PermissionError as exc:
+        raise ApiError(str(exc), 403)
+    except ValueError as exc:
+        raise ApiError(str(exc), field="status")
+    calendar = None
+    if m.status == "InProgress" and m.employee_id == request.user.pk:
+        cal_status, cal_msg = sync_calendar(m, create=True)
+        calendar = {"status": cal_status, "detail": cal_msg}
+    return ok({"detail": f"Status changed to {m.get_status_display()}.", "mission": mission_json(m),
+               "calendar": calendar})
 
 
 @api_view(["POST"])

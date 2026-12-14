@@ -12,7 +12,9 @@ from django.shortcuts import redirect, render
 from django.utils import timezone
 
 from .mail_settings import clean_app_password, decrypt_password, encrypt_password, send_test_email
-from .models import EmailSettings
+from django.db.models import Count
+
+from .models import ActivityType, EmailSettings
 
 
 def can_manage_email(user):
@@ -107,3 +109,58 @@ def _ctx(request, cfg, form=None):
         "using_db": using_db,
         "fallback_sender": getattr(settings, "EMAIL_HOST_USER", ""),
     }
+
+
+# ---------------------------------------------------------------------------
+# Activity types (the list people pick from when they log time)
+# ---------------------------------------------------------------------------
+@login_required
+def activity_types(request):
+    if not can_manage_email(request.user):
+        raise PermissionDenied
+    if request.method == "POST":
+        action = request.POST.get("action")
+        name = (request.POST.get("name") or "").strip()[:60]
+        if action == "add":
+            if not name:
+                messages.error(request, "Write the name of the activity type.")
+            elif ActivityType.objects.filter(name__iexact=name).exists():
+                messages.warning(request, f"“{name}” is already in the list.")
+            else:
+                last = ActivityType.objects.order_by("-sort_order").first()
+                ActivityType.objects.create(name=name, sort_order=(last.sort_order + 10) if last else 10)
+                messages.success(request, f"“{name}” added.")
+            return redirect("activity_types")
+
+        at = ActivityType.objects.filter(pk=request.POST.get("id")).first()
+        if at is None:
+            messages.error(request, "That activity type no longer exists.")
+            return redirect("activity_types")
+        if action == "save":
+            if not name:
+                messages.error(request, "The name cannot be empty.")
+                return redirect("activity_types")
+            if ActivityType.objects.filter(name__iexact=name).exclude(pk=at.pk).exists():
+                messages.warning(request, f"“{name}” is already in the list.")
+                return redirect("activity_types")
+            at.name = name
+            try:
+                at.sort_order = max(0, int(request.POST.get("sort_order") or at.sort_order))
+            except ValueError:
+                pass
+            at.is_active = request.POST.get("is_active") in ("on", "1", "true")
+            at.save()
+            messages.success(request, f"“{at.name}” saved.")
+        elif action == "delete":
+            if at.entries.exists():
+                at.is_active = False
+                at.save(update_fields=["is_active"])
+                messages.info(request, f"“{at.name}” is used by existing timesheet entries, so it was switched off "
+                                       f"(hidden from the list) instead of deleted.")
+            else:
+                at.delete()
+                messages.success(request, f"“{at.name}” deleted.")
+        return redirect("activity_types")
+
+    types = ActivityType.objects.annotate(used=Count("entries")).order_by("sort_order", "name")
+    return render(request, "activity_types.html", {"types": types})

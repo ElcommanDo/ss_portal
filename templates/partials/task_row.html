@@ -1,6 +1,7 @@
 {# One task row. Context: task, mode ("supervisor" | "assignee"), now, is_task_manager #}
 <tr class="mission-row">
-    <td class="ps-4">
+    <td class="ps-4"><a href="{% url 'task_detail' task.id %}" class="task-no" title="Open task #{{ task.id }}">#{{ task.id }}</a></td>
+    <td>
         <a href="{% url 'task_detail' task.id %}" class="fw-semibold task-link">{{ task.title|default:"(no title)" }}</a>
         <span class="badge rounded-pill ms-1 project-chip" title="Project"><i class="fas fa-folder-open me-1"></i>{% if task.project %}{{ task.project.name }}{% else %}General{% endif %}</span>
         {% if mode == "assignee" and task.status == 'Assigned' %}<span class="badge bg-danger ms-1">NEW</span>{% endif %}
@@ -25,10 +26,11 @@
             <label class="form-check-label" for="tent-{{ task.id }}-{{ mode }}">Tentative</label>
         </form>
         {% endif %}
+        {% if mode == "supervisor" %}
         <div class="meta">
-            #{{ task.id }}
-            {% if mode == "supervisor" %} · <span class="text-uppercase fw-bold {% if task.priority|lower == 'high' %}text-danger{% elif task.priority|lower == 'medium' %}text-warning{% else %}text-info{% endif %}">{{ task.priority }}</span>{% endif %}
+            <span class="text-uppercase fw-bold {% if task.priority|lower == 'high' %}text-danger{% elif task.priority|lower == 'medium' %}text-warning{% else %}text-info{% endif %}">{{ task.priority }}</span>
         </div>
+        {% endif %}
     </td>
     {% if mode == "supervisor" %}
     <td>
@@ -50,7 +52,7 @@
         {% if task.deadline < now and task.status != 'Completed' and task.status != 'Closed' %}
             <span class="badge badge-overdue-static">{% if mode == "assignee" %}OVERDUE{% else %}LATE{% endif %}</span>
         {% else %}
-            <span class="badge {% if task.status == 'Assigned' %}bg-warning text-dark{% elif task.status == 'InProgress' %}bg-info{% elif task.status == 'Reopened' %}bg-danger{% elif task.status == 'Closed' %}bg-secondary{% else %}bg-success{% endif %}">{{ task.get_status_display }}</span>
+            <span class="badge {% if task.status == 'Assigned' %}bg-warning text-dark{% elif task.status == 'InProgress' %}bg-info{% elif task.status == 'Reopened' or task.status == 'Cancelled' %}bg-danger{% elif task.status == 'Closed' %}bg-secondary{% elif task.status == 'Pending' %}bg-light text-dark border{% else %}bg-success{% endif %}">{{ task.get_status_display }}</span>
         {% endif %}
     </td>
     <td class="text-end pe-4">

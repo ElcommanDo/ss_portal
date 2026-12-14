@@ -11,7 +11,8 @@ from django.contrib import messages
 from django.contrib.auth.decorators import login_required, user_passes_test
 from django.core.mail import send_mail
 from django.core.paginator import Paginator
-from django.db.models import Count, Q, Sum
+from django.db.models import Case, Count, F, IntegerField, Q, Sum, Value, When
+from django.db.models.functions import Lower
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.template.loader import render_to_string
@@ -23,9 +24,10 @@ from django.views.decorators.http import require_POST
 from .models import (Assignement, CustomUser, GoogleCalendarLink, Notification, Project, RescheduleRequest,
                      TaskActivity)
 from .task_utils import (
-    absolute_url, can_manage_tasks, can_reschedule_task, can_supervise_task, can_view_task,
-    decide_reschedule, distribute_task, grouped_members, log_activity, notify, notify_creator,
-    on_status_change, reschedule_approver, reschedule_needs_approval, send_assignment, set_tentative,
+    NOTE_REQUIRED_STATUSES, absolute_url, add_comment, can_manage_tasks, can_reschedule_task,
+    can_supervise_task, can_view_task, change_status, decide_reschedule, distribute_task, grouped_members,
+    log_activity, mentionable_users, notify, notify_creator, on_status_change, render_comment,
+    reschedule_approver, reschedule_needs_approval, send_assignment, set_tentative, status_options,
     submit_reschedule, sync_calendar, team_leader_of, visible_employees, visible_teams,
 )
 from . import google_calendar
@@ -120,6 +122,49 @@ def create_task(request, *, employee=None, team=None, title, body, priority, pro
 # ---------------------------------------------------------------------------
 # Tasks list
 # ---------------------------------------------------------------------------
+PRIORITY_RANK = Case(When(priority__iexact="high", then=Value(0)), When(priority__iexact="medium", then=Value(1)),
+                     When(priority__iexact="low", then=Value(2)), default=Value(3), output_field=IntegerField())
+# Status sorts alphabetically by its label (Cancelled, Closed, Complete, In Progress, New, ...).
+STATUS_RANK = Case(*[When(status=v, then=Value(i)) for i, (v, _) in
+                     enumerate(sorted(Assignement.STATUS_CHOICES, key=lambda c: c[1].lower()))],
+                   default=Value(99), output_field=IntegerField())
+
+# column key -> expression (ascending). Clicking a header toggles asc/desc, like Maximo's List view.
+SORT_COLUMNS = {
+    "id": F("pk"),
+    "title": Lower("title"),
+    "priority": PRIORITY_RANK,
+    "assignee": Lower("employee__full_name"),
+    "created_by": Lower("created_by__full_name"),
+    "start": F("start_plan_date"),
+    "finish": F("end_plan_date"),
+    "status": STATUS_RANK,
+}
+DEFAULT_SORT = "start"   # planned start, nearest first
+
+
+def sort_tasks(qs, sort_key):
+    """Order a task queryset by a column key ("start", "-title"...). Empty dates always go last."""
+    key = (sort_key or DEFAULT_SORT).strip()
+    desc = key.startswith("-")
+    col = key.lstrip("-")
+    if col not in SORT_COLUMNS:
+        col, desc = DEFAULT_SORT, False
+    expr = SORT_COLUMNS[col]
+    ordered = expr.desc(nulls_last=True) if desc else expr.asc(nulls_last=True)
+    return qs.order_by(ordered, "pk"), ("-" if desc else "") + col
+
+
+def search_tasks(qs, q):
+    """Task number ("12" or "#12") or words in the title / description / project."""
+    q = (q or "").strip()
+    if not q:
+        return qs
+    num = q.lstrip("#").strip()
+    cond = Q(title__icontains=q) | Q(body__icontains=q) | Q(project__name__icontains=q)
+    if num.isdigit():
+        cond |= Q(pk=int(num))
+    return qs.filter(cond)
 @login_required
 def missions_list(request):
     user = request.user
@@ -180,20 +225,24 @@ def missions_list(request):
         created_qs = created_qs.filter(status__in=Assignement.OPEN_STATUSES)
     elif status_filter:
         created_qs = created_qs.filter(status=status_filter)
-    created_qs = created_qs.order_by("-created_at")
-    assigned_qs = base.filter(employee=user).order_by("-created_at")
+    search = (request.GET.get("q") or "").strip()
+    created_qs, sort_created = sort_tasks(search_tasks(created_qs, search), request.GET.get("s_created"))
+    assigned_qs, sort_assigned = sort_tasks(search_tasks(base.filter(employee=user), search),
+                                            request.GET.get("s_assigned"))
 
     created_page = Paginator(created_qs, 10).get_page(request.GET.get("p_created"))
     assigned_page = Paginator(assigned_qs, 10).get_page(request.GET.get("p_assigned"))
 
     # Tasks this user handed over (distributed / transferred) to someone else.
     forwarded_page = None
+    sort_forwarded = DEFAULT_SORT
     if manager:
         forwarded_ids = TaskActivity.objects.filter(author=user).filter(
             Q(kind="distributed") | Q(kind="comment", message__startswith="Transferred from")
         ).values("task_id")
         forwarded_qs = (base.filter(Q(distributed_by=user) | Q(pk__in=forwarded_ids))
-                        .exclude(employee=user).distinct().order_by("-updated_at"))
+                        .exclude(employee=user))
+        forwarded_qs, sort_forwarded = sort_tasks(search_tasks(forwarded_qs, search), request.GET.get("s_forwarded"))
         forwarded_page = Paginator(forwarded_qs, 10).get_page(request.GET.get("p_forwarded"))
 
     pending_ids = set(RescheduleRequest.objects.filter(status="pending")
@@ -218,6 +267,11 @@ def missions_list(request):
         "teams": teams,
         "selected_employee": selected_employee,
         "status_filter": status_filter,
+        "status_choices": Assignement.STATUS_CHOICES,
+        "search": search,
+        "search_total": (created_page.paginator.count + assigned_page.paginator.count
+                         + (forwarded_page.paginator.count if forwarded_page else 0)) if search else None,
+        "sorts": {"assigned": sort_assigned, "created": sort_created, "forwarded": sort_forwarded},
         "created_tasks_by_me": created_page,
         "assigned_tasks_to_me": assigned_page,
         "forwarded_tasks": forwarded_page,
@@ -256,6 +310,10 @@ def task_detail(request, task_id):
     reschedule_requests = task.reschedule_requests.select_related("requested_by", "approver", "decided_by")
     pending_request = next((r for r in reschedule_requests if r.status == "pending"), None)
 
+    comments = list(task.comments.select_related("author").prefetch_related("mentions"))
+    for c in comments:
+        c.html = render_comment(c.body, [m.username for m in c.mentions.all()])
+
     return render(request, "task_detail.html", {
         "task": task,
         "entries": entries,
@@ -276,7 +334,60 @@ def task_detail(request, task_id):
         "pending_request": pending_request,
         "can_decide_request": bool(pending_request and pending_request.approver_id == user.pk),
         "now": timezone.now(),
+        "status_options": status_options(user, task),
+        "note_required_statuses": list(NOTE_REQUIRED_STATUSES),
+        "comments": comments,
+        "mention_people": [{"u": p.username, "n": p.full_name or p.username}
+                           for p in mentionable_users().exclude(pk=user.pk)],
     })
+
+
+@login_required
+@require_POST
+def task_set_status(request, task_id):
+    """Choose any allowed status from inside the task, with notes."""
+    task = get_object_or_404(Assignement.objects.select_related("employee", "created_by"), id=task_id)
+    user = request.user
+    new_status = request.POST.get("status") or ""
+    try:
+        old_status = change_status(task, user, new_status, request.POST.get("note"))
+    except PermissionError as exc:
+        messages.error(request, str(exc))
+        return redirect("task_detail", task_id=task.pk)
+    except ValueError as exc:
+        messages.warning(request, str(exc))
+        return redirect("task_detail", task_id=task.pk)
+    messages.success(request, f"Status changed from {dict(Assignement.STATUS_CHOICES).get(old_status, old_status)} "
+                              f"to {task.get_status_display()}.")
+    if new_status == "InProgress" and user.pk == task.employee_id:
+        cal_status, cal_msg = sync_calendar(task, create=True)
+        if cal_status == "created":
+            messages.info(request, f"📅 {cal_msg}")
+        elif cal_status == "failed":
+            messages.warning(request, cal_msg)
+    return redirect("task_detail", task_id=task.pk)
+
+
+@login_required
+@require_POST
+def task_comment(request, task_id):
+    """Post a message in the task's chat (@username to mention someone)."""
+    task = get_object_or_404(Assignement.objects.select_related("employee", "created_by", "distributed_by"),
+                             id=task_id)
+    if not can_view_task(request.user, task):
+        messages.error(request, "You do not have permission to write on this task.")
+        return redirect("missions_list")
+    try:
+        comment, failures = add_comment(task, request.user, request.POST.get("body"))
+    except ValueError as exc:
+        messages.warning(request, str(exc))
+        return redirect(reverse("task_detail", args=[task.pk]) + "#chat")
+    names = ", ".join(u.full_name or u.username for u in comment.mentions.all())
+    if failures:
+        messages.warning(request, "Message posted, but some e-mails could not be sent.")
+    elif names:
+        messages.success(request, f"Message posted — {names} {'was' if comment.mentions.count() == 1 else 'were'} notified.")
+    return redirect(reverse("task_detail", args=[task.pk]) + "#chat")
 
 
 @login_required

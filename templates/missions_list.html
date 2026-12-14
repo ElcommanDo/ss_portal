@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% load static %}
+{% load static task_tags %}
 
 {% block title %}Tasks{% endblock %}
 
@@ -67,6 +67,15 @@
     .rank { width: 22px; color: #94a3b8; font-size: .75rem; }
     .assign-pick { border: 2px dashed #cbd5e1; border-radius: 12px; background: #f8fafc; padding: .7rem 1rem; text-align: left; width: 100%; color: #475569; transition: all .2s; }
     .assign-pick:hover { border-color: var(--cmd-accent); background: #eff6ff; }
+    .task-search { max-width: 420px; }
+    .task-search .form-control { border-radius: 999px 0 0 999px; }
+    .task-search .btn { border-radius: 0 999px 999px 0; }
+    th.sortable a { color: inherit; text-decoration: none; white-space: nowrap; }
+    th.sortable a:hover { color: var(--cmd-accent); }
+    th.sortable .sort-icon { font-size: .7rem; opacity: .35; margin-left: .15rem; }
+    th.sortable.sorted .sort-icon { opacity: 1; color: var(--cmd-accent); }
+    .task-no { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 800; color: #0f172a; background: #f1f5f9; border: 1px solid #e2e8f0; border-radius: 8px; padding: .1rem .45rem; text-decoration: none; font-size: .85rem; white-space: nowrap; }
+    .task-no:hover { background: #e0e7ff; border-color: #c7d2fe; color: #3730a3; }
 </style>
 
 <div class="pt-4">
@@ -110,6 +119,19 @@
         </div>
         {% endif %}
     </div>
+
+    <form method="get" class="task-search input-group mb-3" role="search">
+        {% for key, value in request.GET.items %}{% if key != 'q' and key|slice:":2" != 'p_' %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endif %}{% endfor %}
+        <span class="input-group-text bg-white border-end-0" style="border-radius:999px 0 0 999px;"><i class="fas fa-magnifying-glass text-muted"></i></span>
+        <input type="search" name="q" value="{{ search }}" class="form-control border-start-0" style="border-radius:0;" placeholder="Search by task # (e.g. 21) or title" aria-label="Search tasks">
+        <button class="btn btn-primary px-3">Search</button>
+    </form>
+    {% if search %}
+    <div class="small mb-3">
+        <i class="fas fa-filter me-1 text-primary"></i>{{ search_total }} task{{ search_total|pluralize }} match “<strong>{{ search }}</strong>”
+        <a href="{% qs q=None p_assigned=None p_created=None p_forwarded=None %}" class="ms-2">Clear search</a>
+    </div>
+    {% endif %}
 
     <div class="row g-4">
         {% if is_task_manager %}
@@ -201,7 +223,7 @@
             {% endif %}
 
             {# ---------------- ASSIGNED TO ME ---------------- #}
-            <div class="card border-0 shadow-sm mb-5" style="border-radius: 20px; overflow: hidden;">
+            <div class="card border-0 shadow-sm mb-5" id="sec-assigned" style="border-radius: 20px; overflow: hidden;">
                 <div class="card-header bg-white py-3 border-0">
                     <h5 class="mb-0 fw-bold text-success"><i class="fas fa-inbox me-2"></i>Assigned to Me</h5>
                 </div>
@@ -211,12 +233,13 @@
                         <table class="table align-middle mb-0">
                             <thead class="table-light">
                                 <tr>
-                                    <th class="ps-4">Title</th>
-                                    <th>Priority</th>
-                                    <th>Created By</th>
-                                    <th>Planned Start</th>
-                                    <th>Planned Finish</th>
-                                    <th>Status</th>
+                                    {% sort_th "assigned" "id" "#" sorts.assigned "ps-4" %}
+                                    {% sort_th "assigned" "title" "Title" sorts.assigned %}
+                                    {% sort_th "assigned" "priority" "Priority" sorts.assigned %}
+                                    {% sort_th "assigned" "created_by" "Created By" sorts.assigned %}
+                                    {% sort_th "assigned" "start" "Planned Start" sorts.assigned %}
+                                    {% sort_th "assigned" "finish" "Planned Finish" sorts.assigned %}
+                                    {% sort_th "assigned" "status" "Status" sorts.assigned %}
                                     <th class="text-end pe-4">Actions</th>
                                 </tr>
                             </thead>
@@ -231,17 +254,17 @@
                     <div class="pagination-container">
                         <nav class="mag-pagination">
                             {% if assigned_tasks_to_me.has_previous %}
-                                <a href="?p_assigned={{ assigned_tasks_to_me.previous_page_number }}&p_created={{ created_tasks_by_me.number|default:1 }}&p_forwarded={{ forwarded_tasks.number|default:1 }}&employee={{ request.GET.employee|default:'' }}&status={{ status_filter }}" class="mag-page-link"><i class="fas fa-chevron-left"></i></a>
+                                <a href="{% qs p_assigned=assigned_tasks_to_me.previous_page_number %}#sec-assigned" class="mag-page-link"><i class="fas fa-chevron-left"></i></a>
                             {% endif %}
                             {% for num in assigned_tasks_to_me.paginator.page_range %}
                                 {% if assigned_tasks_to_me.number == num %}
                                     <span class="mag-page-link active">{{ num }}</span>
                                 {% elif num > assigned_tasks_to_me.number|add:'-3' and num < assigned_tasks_to_me.number|add:'3' %}
-                                    <a href="?p_assigned={{ num }}&p_created={{ created_tasks_by_me.number|default:1 }}&p_forwarded={{ forwarded_tasks.number|default:1 }}&employee={{ request.GET.employee|default:'' }}&status={{ status_filter }}" class="mag-page-link">{{ num }}</a>
+                                    <a href="{% qs p_assigned=num %}#sec-assigned" class="mag-page-link">{{ num }}</a>
                                 {% endif %}
                             {% endfor %}
                             {% if assigned_tasks_to_me.has_next %}
-                                <a href="?p_assigned={{ assigned_tasks_to_me.next_page_number }}&p_created={{ created_tasks_by_me.number|default:1 }}&p_forwarded={{ forwarded_tasks.number|default:1 }}&employee={{ request.GET.employee|default:'' }}&status={{ status_filter }}" class="mag-page-link"><i class="fas fa-chevron-right"></i></a>
+                                <a href="{% qs p_assigned=assigned_tasks_to_me.next_page_number %}#sec-assigned" class="mag-page-link"><i class="fas fa-chevron-right"></i></a>
                             {% endif %}
                         </nav>
                     </div>
@@ -254,7 +277,7 @@
 
             {% if is_task_manager %}
             {# ---------------- ASSIGNED BY ME (created) / SELECTED MEMBER ---------------- #}
-            <div class="card border-0 shadow-sm mb-5" style="border-radius: 20px; overflow: hidden;">
+            <div class="card border-0 shadow-sm mb-5" id="sec-created" style="border-radius: 20px; overflow: hidden;">
                 <div class="card-header bg-white py-3 border-0 d-flex justify-content-between align-items-center flex-wrap gap-2">
                     <h5 class="mb-0 fw-bold text-primary">
                         <i class="fas fa-tasks me-2"></i>
@@ -262,14 +285,14 @@
                     </h5>
                     <form method="get" class="d-flex gap-2">
                         {% if selected_employee %}<input type="hidden" name="employee" value="{{ selected_employee.id }}">{% endif %}
+                        {% if search %}<input type="hidden" name="q" value="{{ search }}">{% endif %}
+                        {% for key, value in request.GET.items %}{% if key|slice:":2" == 's_' %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endif %}{% endfor %}
                         <select name="status" class="form-select form-select-sm" onchange="this.form.submit()" style="padding:.35rem .8rem;" aria-label="Filter by status">
                             <option value="" {% if not status_filter %}selected{% endif %}>All statuses</option>
                             <option value="open" {% if status_filter == 'open' %}selected{% endif %}>Open only</option>
-                            <option value="Assigned" {% if status_filter == 'Assigned' %}selected{% endif %}>Assigned</option>
-                            <option value="InProgress" {% if status_filter == 'InProgress' %}selected{% endif %}>In Progress</option>
-                            <option value="Reopened" {% if status_filter == 'Reopened' %}selected{% endif %}>Reopened</option>
-                            <option value="Completed" {% if status_filter == 'Completed' %}selected{% endif %}>Completed</option>
-                            <option value="Closed" {% if status_filter == 'Closed' %}selected{% endif %}>Closed</option>
+                            {% for value, label in status_choices %}
+                            <option value="{{ value }}" {% if status_filter == value %}selected{% endif %}>{{ label }}</option>
+                            {% endfor %}
                         </select>
                     </form>
                 </div>
@@ -279,12 +302,13 @@
                         <table class="table align-middle mb-0">
                             <thead class="table-light">
                                 <tr>
-                                    <th class="ps-4">Title</th>
-                                    <th>Assigned To</th>
-                                    <th>Created By</th>
-                                    <th>Planned Start</th>
-                                    <th>Planned Finish</th>
-                                    <th>Status</th>
+                                    {% sort_th "created" "id" "#" sorts.created "ps-4" %}
+                                    {% sort_th "created" "title" "Title" sorts.created %}
+                                    {% sort_th "created" "assignee" "Assigned To" sorts.created %}
+                                    {% sort_th "created" "created_by" "Created By" sorts.created %}
+                                    {% sort_th "created" "start" "Planned Start" sorts.created %}
+                                    {% sort_th "created" "finish" "Planned Finish" sorts.created %}
+                                    {% sort_th "created" "status" "Status" sorts.created %}
                                     <th class="text-end pe-4">Actions</th>
                                 </tr>
                             </thead>
@@ -299,17 +323,17 @@
                     <div class="pagination-container">
                         <nav class="mag-pagination">
                             {% if created_tasks_by_me.has_previous %}
-                                <a href="?p_created={{ created_tasks_by_me.previous_page_number }}&p_assigned={{ assigned_tasks_to_me.number }}&p_forwarded={{ forwarded_tasks.number|default:1 }}&employee={{ request.GET.employee|default:'' }}&status={{ status_filter }}" class="mag-page-link"><i class="fas fa-chevron-left"></i></a>
+                                <a href="{% qs p_created=created_tasks_by_me.previous_page_number %}#sec-created" class="mag-page-link"><i class="fas fa-chevron-left"></i></a>
                             {% endif %}
                             {% for num in created_tasks_by_me.paginator.page_range %}
                                 {% if created_tasks_by_me.number == num %}
                                     <span class="mag-page-link active">{{ num }}</span>
                                 {% elif num > created_tasks_by_me.number|add:'-3' and num < created_tasks_by_me.number|add:'3' %}
-                                    <a href="?p_created={{ num }}&p_assigned={{ assigned_tasks_to_me.number }}&p_forwarded={{ forwarded_tasks.number|default:1 }}&employee={{ request.GET.employee|default:'' }}&status={{ status_filter }}" class="mag-page-link">{{ num }}</a>
+                                    <a href="{% qs p_created=num %}#sec-created" class="mag-page-link">{{ num }}</a>
                                 {% endif %}
                             {% endfor %}
                             {% if created_tasks_by_me.has_next %}
-                                <a href="?p_created={{ created_tasks_by_me.next_page_number }}&p_assigned={{ assigned_tasks_to_me.number }}&p_forwarded={{ forwarded_tasks.number|default:1 }}&employee={{ request.GET.employee|default:'' }}&status={{ status_filter }}" class="mag-page-link"><i class="fas fa-chevron-right"></i></a>
+                                <a href="{% qs p_created=created_tasks_by_me.next_page_number %}#sec-created" class="mag-page-link"><i class="fas fa-chevron-right"></i></a>
                             {% endif %}
                         </nav>
                     </div>
@@ -323,7 +347,7 @@
 
             {% if is_task_manager %}
             {# ---------------- FORWARDED BY ME (tasks I distributed / transferred) ---------------- #}
-            <div class="card border-0 shadow-sm mb-5" style="border-radius: 20px; overflow: hidden;">
+            <div class="card border-0 shadow-sm mb-5" id="sec-forwarded" style="border-radius: 20px; overflow: hidden;">
                 <div class="card-header bg-white py-3 border-0 d-flex align-items-center gap-2">
                     <h5 class="mb-0 fw-bold" style="color:#7c3aed;"><i class="fas fa-share-from-square me-2"></i>Forwarded by Me</h5>
                     {% if forwarded_tasks.paginator.count %}<span class="badge rounded-pill" style="background:#ede9fe;color:#6d28d9;">{{ forwarded_tasks.paginator.count }}</span>{% endif %}
@@ -335,12 +359,13 @@
                         <table class="table align-middle mb-0">
                             <thead class="table-light">
                                 <tr>
-                                    <th class="ps-4">Title</th>
-                                    <th>Forwarded To</th>
-                                    <th>Created By</th>
-                                    <th>Planned Start</th>
-                                    <th>Planned Finish</th>
-                                    <th>Status</th>
+                                    {% sort_th "forwarded" "id" "#" sorts.forwarded "ps-4" %}
+                                    {% sort_th "forwarded" "title" "Title" sorts.forwarded %}
+                                    {% sort_th "forwarded" "assignee" "Forwarded To" sorts.forwarded %}
+                                    {% sort_th "forwarded" "created_by" "Created By" sorts.forwarded %}
+                                    {% sort_th "forwarded" "start" "Planned Start" sorts.forwarded %}
+                                    {% sort_th "forwarded" "finish" "Planned Finish" sorts.forwarded %}
+                                    {% sort_th "forwarded" "status" "Status" sorts.forwarded %}
                                     <th class="text-end pe-4">Actions</th>
                                 </tr>
                             </thead>
@@ -358,7 +383,7 @@
                                 {% if forwarded_tasks.number == num %}
                                     <span class="mag-page-link active">{{ num }}</span>
                                 {% elif num > forwarded_tasks.number|add:'-3' and num < forwarded_tasks.number|add:'3' %}
-                                    <a href="?p_forwarded={{ num }}&p_created={{ created_tasks_by_me.number|default:1 }}&p_assigned={{ assigned_tasks_to_me.number|default:1 }}&employee={{ request.GET.employee|default:'' }}&status={{ status_filter }}" class="mag-page-link">{{ num }}</a>
+                                    <a href="{% qs p_forwarded=num %}#sec-forwarded" class="mag-page-link">{{ num }}</a>
                                 {% endif %}
                             {% endfor %}
                         </div>

@@ -94,3 +94,17 @@ class GoogleCalendarLinkAdmin(admin.ModelAdmin):
 class EmailSettingsAdmin(admin.ModelAdmin):
     list_display = ("email", "sender_name", "is_active", "last_test_ok", "updated_at")
     exclude = ("password_encrypted",)  # set it from the Email Settings page
+
+
+@admin.register(models.ActivityType)
+class ActivityTypeAdmin(admin.ModelAdmin):
+    list_display = ("name", "sort_order", "is_active")
+    list_editable = ("sort_order", "is_active")
+
+
+@admin.register(models.TaskComment)
+class TaskCommentAdmin(admin.ModelAdmin):
+    list_display = ("task", "author", "created_at")
+    search_fields = ("body", "task__title")
+    raw_id_fields = ("task", "author")
+    filter_horizontal = ("mentions",)

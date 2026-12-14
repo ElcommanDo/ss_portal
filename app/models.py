@@ -164,7 +164,22 @@ class Timesheet(models.Model):
         return f"{self.user.username} - {self.date}"
 
 
+class ActivityType(models.Model):
+    """What kind of work a timesheet entry is (Delivery, Analysis, Testing...). Edited by admins."""
+    name = models.CharField(max_length=60, unique=True)
+    sort_order = models.PositiveIntegerField(default=0)
+    is_active = models.BooleanField(default=True, help_text="Inactive types are hidden from the pickers")
+
+    class Meta:
+        ordering = ['sort_order', 'name']
+
+    def __str__(self):
+        return self.name
+
+
 class TimesheetEntry(models.Model):
+    activity_type = models.ForeignKey(ActivityType, on_delete=models.SET_NULL, null=True, blank=True,
+                                      related_name='entries', verbose_name="Activity Type")
     task_type = models.CharField(max_length=20,
         choices=(("Delivery","Delivery"), ("Pre-Sale", "Pre-Sale"), ("study", "Study / Training")), default="Delivery")
 
@@ -235,13 +250,14 @@ class Assignement(models.Model):
     """A Task (formerly "Mission"): work assigned by a manager/leader/admin to an employee."""
 
     STATUS_CHOICES = [
-        ('Assigned', 'Assigned'),
+        # Stored values are kept as-is (old rows, mobile app); only the labels changed.
+        ('Assigned', 'New'),
         ('InProgress', 'In Progress'),
-        ('Completed', 'Completed'),
-        ('Reopened', 'Reopened'),
-        ('Closed', 'Closed'),
-        ('Pending', 'Pending'),      # legacy value kept for old rows
+        ('Completed', 'Complete'),
         ('Cancelled', 'Cancelled'),
+        ('Pending', 'Pending'),
+        ('Closed', 'Closed'),
+        ('Reopened', 'Reopen'),
     ]
 
     employee = models.ForeignKey(CustomUser, on_delete=models.CASCADE, related_name="my_assignements",
@@ -326,6 +342,22 @@ class TaskActivity(models.Model):
     class Meta:
         ordering = ['-created_at']
         verbose_name_plural = "Task Activities"
+
+
+class TaskComment(models.Model):
+    """A message in a task's chat. @username mentions notify (and e-mail) that person."""
+
+    task = models.ForeignKey(Assignement, on_delete=models.CASCADE, related_name="comments")
+    author = models.ForeignKey(CustomUser, on_delete=models.SET_NULL, null=True, related_name="task_comments")
+    body = models.TextField()
+    mentions = models.ManyToManyField(CustomUser, blank=True, related_name="task_mentions")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['created_at']
+
+    def __str__(self):
+        return f"Comment #{self.pk} on task #{self.task_id}"
 
 
 class RescheduleRequest(models.Model):

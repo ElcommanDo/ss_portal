@@ -49,6 +49,12 @@
                         </span>
                     </td>
                 </tr>
+                {% if note %}
+                <tr>
+                    <td style="padding: 8px 0; font-weight: bold; vertical-align: top;">Notes:</td>
+                    <td style="padding: 8px 0; white-space: pre-wrap;">{{ note }}</td>
+                </tr>
+                {% endif %}
             </table>
 
             <hr style="border: 0; border-top: 1px solid #e2e8f0; margin: 20px 0;">

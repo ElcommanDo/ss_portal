@@ -176,6 +176,11 @@ def timesheet_update(request, pk):
             ts.task_type
         )
 
+        if "activity_type" in request.POST:
+            at_id = request.POST.get("activity_type")
+            ts.activity_type = (models.ActivityType.objects.filter(pk=at_id).first()
+                                if at_id else None)
+
         # =========================
         # Update project
         # Better to use PK instead of name
@@ -311,6 +316,11 @@ def timesheet_create(request):
             project_id = request.POST.get('project')
             task_description = request.POST.get('task_description')
             task_type = request.POST.get('task_type')
+            activity_type = models.ActivityType.objects.filter(
+                pk=request.POST.get('activity_type') or 0, is_active=True).first()
+            if activity_type is None:
+                messages.error(request, "Please choose the activity type.")
+                return redirect('add_timesheet')
             entry_title = request.POST.get('title', '').strip()
             linked_task_id = request.POST.get('task')
             linked_task = None
@@ -347,6 +357,7 @@ def timesheet_create(request):
                 task_description=task_description,
                 hours=hours,
                 task_type=task_type,
+                activity_type=activity_type,
                 time_sheet=timesheet,
                 is_scheduled=bool(is_scheduled),
                 time_start=request.POST.get('start_time') if not is_scheduled else None,
@@ -373,7 +384,8 @@ def timesheet_create(request):
         employee=request.user
     ).exclude(status='Closed').select_related('project').order_by('-created_at')
 
-    context = {'projects': projects, 'today': timezone.localdate(), 'my_open_tasks': my_open_tasks}
+    context = {'projects': projects, 'today': timezone.localdate(), 'my_open_tasks': my_open_tasks,
+               'activity_types': models.ActivityType.objects.filter(is_active=True)}
     return render(request, 'add_timesheet.html', context)
 
 # @login_required
@@ -1469,7 +1481,8 @@ def my_timesheet_entries(request, pk):
     context = {
         'page_obj': page_obj,
         'user_projects': user_projects,
-        'projects': Project.objects.all()
+        'projects': Project.objects.all(),
+        'activity_types': models.ActivityType.objects.all(),
     }
     
     return render(request, 'mytime_sheets.html', context)
@@ -1518,6 +1531,7 @@ def timesheet_entries(request, pk):
         'user_projects': user_projects,
         'projects': Project.objects.filter(is_public=True, is_active=True),
         "today": timezone.localdate(),
+        'activity_types': models.ActivityType.objects.all(),
     }
 
     return render(request, 'mytime_sheets.html', context)

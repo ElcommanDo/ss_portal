@@ -81,7 +81,7 @@
                 <td>{{ entry.project.name }}</td>
                 <td><small class="text-muted">{{ entry.time_start }} - {{ entry.time_end }}</small></td>
                 <td class="fw-bold text-primary">{{ entry.hours }}h</td>
-                <td><span class="badge {% if entry.task_type == 'Delivery' %}bg-primary{% else %}bg-secondary{% endif %}">{{ entry.task_type }}</span></td>
+                <td><span class="badge {% if entry.task_type == 'Delivery' %}bg-primary{% else %}bg-secondary{% endif %}">{{ entry.task_type }}</span>{% if entry.activity_type %}<div class="small text-muted mt-1">{{ entry.activity_type.name }}</div>{% endif %}</td>
                 
                 <!-- TOP PLACEMENT POPOVER -->
                 <td>
@@ -198,6 +198,17 @@
                         <div class="mb-3">
                             <label class="form-label fw-bold">Task Type</label>
                             <input type="text" name="task_type" class="form-control" value="{{ entry.task_type }}">
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label fw-bold">Activity Type</label>
+                            <select name="activity_type" class="form-select">
+                                <option value="" {% if not entry.activity_type_id %}selected{% endif %}>— not set —</option>
+                                {% for at in activity_types %}
+                                {% if at.is_active or at.pk == entry.activity_type_id %}
+                                <option value="{{ at.pk }}" {% if at.pk == entry.activity_type_id %}selected{% endif %}>{{ at.name }}</option>
+                                {% endif %}
+                                {% endfor %}
+                            </select>
                         </div>
                         <div class="mb-3">
                             <label class="form-label fw-bold">Description</label>

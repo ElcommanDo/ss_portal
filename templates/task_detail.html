@@ -13,6 +13,22 @@
     .tl-item { position: relative; margin-bottom: 1rem; }
     .tl-dot { position: absolute; left: -1.38rem; top: .25rem; width: 12px; height: 12px; border-radius: 50%; border: 2px solid #fff; box-shadow: 0 0 0 2px #cbd5e1; }
     .entry-row { animation: tdIn .35s ease backwards; }
+    .task-no { display: inline-flex; align-items: center; gap: .3rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 800; font-size: 1rem; color: #0f172a; background: #f1f5f9; border: 1px solid #cbd5e1; border-radius: 10px; padding: .15rem .55rem; text-decoration: none; vertical-align: middle; }
+    .task-no:hover { background: #e2e8f0; color: #0f172a; }
+    .chat-box { max-height: 460px; overflow-y: auto; padding: 1rem 1.25rem; background: #f8fafc; }
+    .chat-msg { display: flex; gap: .6rem; margin-bottom: .9rem; }
+    .chat-msg.mine { flex-direction: row-reverse; }
+    .chat-avatar { flex: 0 0 34px; height: 34px; border-radius: 50%; background: #e0e7ff; color: #4338ca; font-weight: 800; font-size: .8rem; display: flex; align-items: center; justify-content: center; }
+    .chat-msg.mine .chat-avatar { background: #dcfce7; color: #15803d; }
+    .chat-bubble { background: #fff; border: 1px solid #e2e8f0; border-radius: 4px 14px 14px 14px; padding: .55rem .8rem; max-width: 80%; font-size: .9rem; overflow-wrap: anywhere; }
+    .chat-msg.mine .chat-bubble { background: #eff6ff; border-color: #bfdbfe; border-radius: 14px 4px 14px 14px; }
+    .chat-meta { font-size: .7rem; color: #94a3b8; margin-bottom: .15rem; }
+    .mention { background: #ede9fe; color: #6d28d9; font-weight: 700; border-radius: 6px; padding: 0 .25rem; }
+    .chat-compose { position: relative; }
+    .mention-menu { position: absolute; left: 0; bottom: 100%; margin-bottom: .35rem; width: 280px; max-height: 220px; overflow-y: auto; background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; box-shadow: 0 10px 25px rgba(15,23,42,.12); z-index: 20; display: none; }
+    .mention-menu button { display: block; width: 100%; text-align: left; border: 0; background: none; padding: .45rem .75rem; font-size: .85rem; }
+    .mention-menu button.active, .mention-menu button:hover { background: #eef2ff; }
+    .mention-menu .u { color: #94a3b8; font-size: .75rem; }
     @keyframes tdIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 </style>
 
@@ -31,12 +47,12 @@
     <div class="d-flex justify-content-between align-items-start mb-4 flex-wrap gap-3">
         <div>
             <a href="{% url 'missions_list' %}" class="small text-decoration-none"><i class="fas fa-arrow-left me-1"></i>Back to Tasks</a>
-            <h1 class="h3 fw-bold mt-2 mb-1">{{ task.title|default:"(no title)" }} <span class="badge rounded-pill align-middle fs-6 fw-semibold" style="background:#eef2ff;color:#4338ca;border:1px solid #c7d2fe;"><i class="fas fa-folder-open me-1"></i>{% if task.project %}{{ task.project.name }}{% else %}General{% endif %}</span> <span class="text-muted fs-6">#{{ task.id }}</span></h1>
+            <h1 class="h3 fw-bold mt-2 mb-1"><a href="{% url 'task_detail' task.id %}" class="task-no" title="Task number — search for it on the Tasks page"><i class="fas fa-hashtag small text-muted"></i>{{ task.id }}</a> <a href="{% url 'task_detail' task.id %}" class="text-reset text-decoration-none">{{ task.title|default:"(no title)" }}</a> <span class="badge rounded-pill align-middle fs-6 fw-semibold" style="background:#eef2ff;color:#4338ca;border:1px solid #c7d2fe;"><i class="fas fa-folder-open me-1"></i>{% if task.project %}{{ task.project.name }}{% else %}General{% endif %}</span></h1>
             <div class="d-flex flex-wrap gap-2 align-items-center">
                 {% if task.deadline < now and task.status != 'Completed' and task.status != 'Closed' %}
                     <span class="badge bg-danger">OVERDUE</span>
                 {% endif %}
-                <span class="badge {% if task.status == 'Assigned' %}bg-warning text-dark{% elif task.status == 'InProgress' %}bg-info{% elif task.status == 'Reopened' %}bg-danger{% elif task.status == 'Closed' %}bg-secondary{% else %}bg-success{% endif %}">{{ task.get_status_display }}</span>
+                <span class="badge {% if task.status == 'Assigned' %}bg-warning text-dark{% elif task.status == 'InProgress' %}bg-info{% elif task.status == 'Reopened' or task.status == 'Cancelled' %}bg-danger{% elif task.status == 'Closed' %}bg-secondary{% elif task.status == 'Pending' %}bg-light text-dark border{% else %}bg-success{% endif %}">{{ task.get_status_display }}</span>
                 <span class="badge bg-light text-dark border text-uppercase">{{ task.priority }} priority</span>
                 {% if pending_request %}<span class="badge bg-warning text-dark"><i class="fas fa-hourglass-half me-1"></i>Reschedule requested</span>{% endif %}
                 {% if task.is_tentative %}<span class="badge" style="background:#f3e8ff;color:#7e22ce;border:1px solid #e9d5ff;"><i class="fas fa-clock me-1"></i>Tentative dates</span>{% endif %}
@@ -151,6 +167,27 @@
                 </div>
             </div>
 
+            {% if status_options %}
+            <div class="card td-card shadow-sm mb-4">
+                <div class="card-body p-4">
+                    <h6 class="fw-bold mb-3"><i class="fas fa-traffic-light me-2 text-primary"></i>Change status</h6>
+                    <form method="post" action="{% url 'task_set_status' task.id %}" id="statusForm">
+                        {% csrf_token %}
+                        <label for="statusSelect" class="td-label mb-1">New status</label>
+                        <select name="status" id="statusSelect" class="form-select mb-2" required>
+                            {% for value, label in status_options %}
+                            <option value="{{ value }}" {% if value == task.status %}selected disabled{% endif %}>{{ label }}{% if value == task.status %} (current){% endif %}</option>
+                            {% endfor %}
+                        </select>
+                        <label for="statusNote" class="td-label mb-1">Notes <span id="noteHint" class="text-muted text-lowercase fw-normal">(optional)</span></label>
+                        <textarea name="note" id="statusNote" rows="3" class="form-control mb-3" maxlength="2000" placeholder="What changed, what's blocking, what's next…"></textarea>
+                        <button class="btn btn-primary rounded-pill w-100" id="statusBtn" disabled><i class="fas fa-check me-1"></i>Update status</button>
+                    </form>
+                    <div class="small text-muted mt-2">The creator is notified by e-mail{% if not is_assignee %}, and so is {{ task.employee.full_name }}{% endif %}. Notes are kept in the history.</div>
+                </div>
+            </div>
+            {% endif %}
+
             <div class="card td-card shadow-sm mb-4">
                 <div class="card-body p-4">
                     <h6 class="fw-bold mb-3"><i class="fas fa-clock-rotate-left me-2 text-primary"></i>History</h6>
@@ -204,6 +241,38 @@
         </div>
 
         <div class="col-lg-8">
+            <div class="card td-card shadow-sm mb-4" id="chat" style="overflow:hidden;">
+                <div class="card-header bg-white border-0 py-3 d-flex align-items-center gap-2">
+                    <h5 class="fw-bold mb-0"><i class="fas fa-comments me-2 text-primary"></i>Task chat</h5>
+                    {% if comments %}<span class="badge rounded-pill bg-primary-subtle text-primary">{{ comments|length }}</span>{% endif %}
+                    <span class="small text-muted ms-auto d-none d-md-inline">Type <strong>@</strong> to mention someone — they get a notification and an e-mail</span>
+                </div>
+                <div class="chat-box" id="chatBox">
+                    {% for c in comments %}
+                    <div class="chat-msg {% if c.author_id == request.user.id %}mine{% endif %}" id="c{{ c.id }}">
+                        <div class="chat-avatar" title="{{ c.author.full_name|default:'Deleted user' }}">{{ c.author.full_name|default:"?"|slice:":1"|upper }}</div>
+                        <div class="chat-bubble">
+                            <div class="chat-meta"><strong class="text-dark">{{ c.author.full_name|default:"Deleted user" }}</strong> · {{ c.created_at|date:"Y-m-d H:i" }}</div>
+                            <div>{{ c.html }}</div>
+                        </div>
+                    </div>
+                    {% empty %}
+                    <div class="text-center text-muted small py-4" id="chatEmpty"><i class="far fa-comment-dots fa-2x d-block mb-2"></i>No messages yet. Write a note, a question or a heads-up here — it stays with the task.</div>
+                    {% endfor %}
+                </div>
+                <div class="card-body border-top p-3">
+                    <form method="post" action="{% url 'task_comment' task.id %}" class="chat-compose" id="chatForm">
+                        {% csrf_token %}
+                        <div class="mention-menu" id="mentionMenu" role="listbox" aria-label="People to mention"></div>
+                        <div class="d-flex gap-2 align-items-end">
+                            <textarea name="body" id="chatInput" rows="2" class="form-control" maxlength="5000" required
+                                      placeholder="Write a message… use @ to mention someone (Ctrl+Enter to send)" aria-label="Message"></textarea>
+                            <button class="btn btn-primary rounded-pill px-4"><i class="fas fa-paper-plane me-1"></i>Send</button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+
             <div class="row g-3 mb-4">
                 <div class="col-sm-4"><div class="card td-card shadow-sm h-100"><div class="card-body"><div class="td-label">Total Hours</div><div class="fs-3 fw-bold text-primary">{{ total_hours }}h</div></div></div></div>
                 <div class="col-sm-4"><div class="card td-card shadow-sm h-100"><div class="card-body"><div class="td-label">Timesheet Entries</div><div class="fs-3 fw-bold">{{ entries_count }}</div></div></div></div>
@@ -250,7 +319,7 @@
                                     <td class="small fw-semibold">{{ e.user.full_name }}</td>
                                     <td class="small">{{ e.title|default:"—" }}</td>
                                     <td class="small">{{ e.project.name }}</td>
-                                    <td class="small">{{ e.task_type }}</td>
+                                    <td class="small">{{ e.activity_type.name|default:e.task_type }}</td>
                                     <td class="fw-bold text-primary">{{ e.hours }}h</td>
                                     <td class="small text-muted" style="max-width: 320px; white-space: pre-wrap;">{{ e.task_description }}</td>
                                 </tr>
@@ -271,4 +340,79 @@
 </div>
 
 {% include "partials/task_action_modals.html" %}
+{{ mention_people|json_script:"mentionPeople" }}
+{{ note_required_statuses|json_script:"noteRequired" }}
+<script>
+(function () {
+    // ---- Change status: the note is required for some statuses ----
+    const sel = document.getElementById("statusSelect");
+    if (sel) {
+        const note = document.getElementById("statusNote"), hint = document.getElementById("noteHint"),
+              btn = document.getElementById("statusBtn"), need = JSON.parse(document.getElementById("noteRequired").textContent);
+        if (sel.selectedOptions[0] && sel.selectedOptions[0].disabled) sel.value = "";
+        const refresh = () => {
+            const required = need.includes(sel.value);
+            note.required = required;
+            hint.textContent = required ? "(required)" : "(optional)";
+            hint.classList.toggle("text-danger", required);
+            btn.disabled = !sel.value;
+        };
+        sel.addEventListener("change", refresh);
+        refresh();
+    }
+
+    // ---- Task chat: scroll to the latest message, Ctrl+Enter, @mention picker ----
+    const box = document.getElementById("chatBox");
+    if (box) box.scrollTop = box.scrollHeight;
+    const input = document.getElementById("chatInput"), menu = document.getElementById("mentionMenu");
+    if (!input) return;
+    const people = JSON.parse(document.getElementById("mentionPeople").textContent);
+    let matches = [], active = 0, start = -1;
+
+    function close() { menu.style.display = "none"; matches = []; start = -1; }
+    function render() {
+        menu.innerHTML = "";
+        matches.forEach((p, i) => {
+            const b = document.createElement("button");
+            b.type = "button"; b.setAttribute("role", "option");
+            if (i === active) b.classList.add("active");
+            b.innerHTML = "<strong></strong> <span class='u'></span>";
+            b.querySelector("strong").textContent = p.n;
+            b.querySelector(".u").textContent = "@" + p.u;
+            b.addEventListener("mousedown", e => { e.preventDefault(); pick(i); });
+            menu.appendChild(b);
+        });
+        menu.style.display = matches.length ? "block" : "none";
+    }
+    function pick(i) {
+        const p = matches[i]; if (!p) return;
+        const caret = input.selectionStart, v = input.value;
+        const before = v.slice(0, start) + "@" + p.u + " ";
+        input.value = before + v.slice(caret);
+        input.selectionStart = input.selectionEnd = before.length;
+        close(); input.focus();
+    }
+    input.addEventListener("input", () => {
+        const caret = input.selectionStart, upto = input.value.slice(0, caret);
+        const m = upto.match(/(^|[^\w@])@([\w.\-]*)$/);
+        if (!m) { close(); return; }
+        start = caret - m[2].length - 1;
+        const q = m[2].toLowerCase();
+        matches = people.filter(p => p.u.toLowerCase().includes(q) || p.n.toLowerCase().includes(q)).slice(0, 8);
+        active = 0; render();
+    });
+    input.addEventListener("keydown", e => {
+        if (matches.length) {
+            if (e.key === "ArrowDown") { e.preventDefault(); active = (active + 1) % matches.length; render(); return; }
+            if (e.key === "ArrowUp") { e.preventDefault(); active = (active - 1 + matches.length) % matches.length; render(); return; }
+            if (e.key === "Enter" || e.key === "Tab") { e.preventDefault(); pick(active); return; }
+            if (e.key === "Escape") { close(); return; }
+        }
+        if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && input.value.trim()) {
+            e.preventDefault(); document.getElementById("chatForm").requestSubmit();
+        }
+    });
+    input.addEventListener("blur", () => setTimeout(close, 150));
+})();
+</script>
 {% endblock %}

@@ -107,6 +107,16 @@
             </div>
 
             <div class="mb-3">
+                <label for="id_activity_type" class="form-label fw-bold">Activity Type</label>
+                <select class="form-select" id="id_activity_type" name="activity_type" required>
+                    <option selected disabled value="">What kind of work was it?</option>
+                    {% for at in activity_types %}
+                    <option value="{{ at.pk }}">{{ at.name }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+
+            <div class="mb-3">
                 <label for="id_title" class="form-label fw-bold">Title</label>
                 <input type="text" class="form-control" id="id_title" name="title" maxlength="200" placeholder="Short title for this entry (optional)">
             </div>

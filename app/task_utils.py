@@ -2,6 +2,7 @@
 Shared helpers for the Tasks feature: who can see whom, team grouping,
 task permissions and notifications (in-app + e-mail).
 """
+import re
 from datetime import datetime, time
 
 from django.conf import settings
@@ -10,6 +11,8 @@ from django.db.models import Count, Q
 from django.template.loader import render_to_string
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.html import escape
+from django.utils.safestring import mark_safe
 
 from .models import Assignement, CustomUser, Notification, TaskActivity, Team
 
@@ -141,7 +144,8 @@ def can_view_task(user, task):
     return (user.pk in (task.employee_id, task.created_by_id, task.distributed_by_id)
             or has_full_access(user)
             or leads_employee(user, task.employee)
-            or task.activities.filter(author=user).exists())
+            or task.activities.filter(author=user).exists()
+            or task.comments.filter(Q(author=user) | Q(mentions=user)).exists())
 
 
 def can_supervise_task(user, task):
@@ -309,10 +313,10 @@ def distribute_task(task, actor, new_employee):
 # ---------------------------------------------------------------------------
 # Status changes, timesheets, edits — always reported to the task creator
 # ---------------------------------------------------------------------------
-def on_status_change(task, actor, old_status):
+def on_status_change(task, actor, old_status, note=""):
     """Log the change and e-mail + notify the task's creator (no fixed extra recipients)."""
     old_label = dict(Assignement.STATUS_CHOICES).get(old_status, old_status)
-    log_activity(task, actor, "status", "", old_label, task.get_status_display())
+    log_activity(task, actor, "status", note or "", old_label, task.get_status_display())
     creator = task.created_by
     if creator is None or creator.pk == actor.pk:
         return None
@@ -329,11 +333,77 @@ def on_status_change(task, actor, old_status):
         "body": task.body,
         "updated_at": timezone.localtime(task.updated_at).strftime("%d %B %Y at %I:%M %p"),
         "mission_detail_url": absolute_url(task_path(task)),
+        "note": note,
     })
     return notify(creator, f"{_name(actor)} set “{task.display_title}” to {task.get_status_display()}",
-                  f"Status changed from {old_label} to {task.get_status_display()}.",
+                  f"Status changed from {old_label} to {task.get_status_display()}."
+                  + (f" Notes: {note}" if note else ""),
                   url=task_path(task), task=task, email_html=html,
                   email_subject=f"🚀 Task Status Updated - {task.display_title}")
+
+
+# Statuses only a supervisor (creator, leader, manager) may set; the assignee sets the rest.
+SUPERVISOR_ONLY_STATUSES = ("Cancelled", "Closed", "Reopened")
+# Statuses that need a note explaining why.
+NOTE_REQUIRED_STATUSES = ("Pending", "Cancelled", "Reopened")
+
+
+def status_options(user, task):
+    """The statuses `user` may move `task` to (in display order), or [] if none."""
+    is_assignee = user.pk == task.employee_id
+    supervisor = can_supervise_task(user, task)
+    if not (is_assignee or supervisor):
+        return []
+    return [(value, label) for value, label in Assignement.STATUS_CHOICES
+            if supervisor or value not in SUPERVISOR_ONLY_STATUSES]
+
+
+def change_status(task, actor, new_status, note=""):
+    """
+    Move a task to `new_status` with an optional note (required for some
+    statuses). Sets the actual dates / closed fields, logs it in the history,
+    tells the creator and (when someone else changed it) the assignee.
+    Raises PermissionError / ValueError. Returns the old status.
+    """
+    note = (note or "").strip()
+    allowed = dict(status_options(actor, task))
+    if new_status not in dict(Assignement.STATUS_CHOICES):
+        raise ValueError("Unknown status.")
+    if new_status not in allowed:
+        raise PermissionError("You are not allowed to set this status on this task.")
+    if new_status == task.status:
+        raise ValueError(f"The task is already {task.get_status_display()}.")
+    if new_status in NOTE_REQUIRED_STATUSES and not note:
+        label = dict(Assignement.STATUS_CHOICES)[new_status]
+        raise ValueError(f"Please write a note explaining why the task is set to {label}.")
+
+    old_status = task.status
+    today = timezone.localdate()
+    task.status = new_status
+    if new_status == "InProgress" and not task.actual_start_date:
+        task.actual_start_date = today
+    if new_status == "Completed":
+        task.actual_end_date = today
+    if new_status == "Closed":
+        task.closed_by = actor
+        task.closed_at = timezone.now()
+    elif old_status == "Closed":
+        task.closed_by = None
+        task.closed_at = None
+    if new_status in ("Reopened", "Assigned", "InProgress", "Pending"):
+        task.actual_end_date = None  # back to open work
+    task.save()
+
+    on_status_change(task, actor, old_status, note)
+    if task.employee_id not in (actor.pk, task.created_by_id):
+        rows = [("Changed by", _name(actor)), ("Old status", dict(Assignement.STATUS_CHOICES).get(old_status, old_status)),
+                ("New status", task.get_status_display())] + ([("Notes", note)] if note else [])
+        notify_task(task.employee, task, f"Task set to {task.get_status_display()}: {task.display_title}",
+                    f"{_name(actor)} changed the status of your task to {task.get_status_display()}."
+                    + (f" Notes: {note}" if note else ""),
+                    actor=actor, icon="🔁" if new_status == "Reopened" else "🚦",
+                    accent="#dc2626" if new_status in ("Reopened", "Cancelled") else "#3b82f6", extra=rows)
+    return old_status
 
 
 def on_timesheet_logged(entry, actor):
@@ -503,3 +573,92 @@ def decide_reschedule(req, user, approve, note=""):
                     f"to {_fmt_date(req.new_end)}.",
                     actor=user, icon="ℹ️", accent="#64748b", extra=rows)
     return req
+
+
+# ---------------------------------------------------------------------------
+# Task chat (comments with @mentions)
+# ---------------------------------------------------------------------------
+MENTION_RE = re.compile(r"(?<![\w@])@([\w.\-]+)")
+
+
+def mentionable_users():
+    """Everyone who can be @mentioned in a task chat."""
+    return CustomUser.objects.filter(is_active=True).order_by("full_name")
+
+
+def find_mentions(body):
+    """Active users whose @username appears in `body` (case-insensitive)."""
+    names = {m.rstrip(".-").lower() for m in MENTION_RE.findall(body or "")}
+    names.discard("")
+    if not names:
+        return []
+    q = Q()
+    for n in names:
+        q |= Q(username__iexact=n)
+    return list(CustomUser.objects.filter(is_active=True).filter(q))
+
+
+def render_comment(body, mentioned_usernames):
+    """Escaped comment text with known @mentions highlighted and line breaks kept."""
+    known = {u.lower() for u in mentioned_usernames}
+
+    def repl(m):
+        name = m.group(1).rstrip(".-")
+        tail = m.group(1)[len(name):]
+        if name.lower() in known:
+            return f'<span class="mention">@{name}</span>{tail}'
+        return m.group(0)
+
+    html = MENTION_RE.sub(repl, str(escape(body or "")))
+    return mark_safe(html.replace("\n", "<br>"))
+
+
+def task_participants(task):
+    """People who follow a task's chat: creator, assignee, distributing leader, earlier commenters/mentions."""
+    from .models import TaskComment
+    people = {u.pk: u for u in (task.created_by, task.employee, task.distributed_by) if u is not None}
+    for c in TaskComment.objects.filter(task=task).select_related("author").prefetch_related("mentions"):
+        if c.author_id:
+            people[c.author_id] = c.author
+        for m in c.mentions.all():
+            people[m.pk] = m
+    return people
+
+
+def add_comment(task, author, body):
+    """
+    Post a chat message on a task. Mentioned people get a "mentioned you"
+    notification + e-mail; everyone else following the task gets the message
+    by notification + e-mail too. Returns (comment, mail_failures).
+    """
+    from .models import TaskComment
+    body = (body or "").strip()
+    if not body:
+        raise ValueError("Write a message first.")
+    if len(body) > 5000:
+        raise ValueError("The message is too long (5000 characters at most).")
+    followers = task_participants(task)
+    comment = TaskComment.objects.create(task=task, author=author, body=body)
+    mentioned = find_mentions(body)
+    if mentioned:
+        comment.mentions.set(mentioned)
+    mentioned_ids = {u.pk for u in mentioned}
+    for u in mentioned:
+        followers.setdefault(u.pk, u)
+
+    failures = 0
+    for pk, person in followers.items():
+        if pk == author.pk or not person.is_active:
+            continue
+        if pk in mentioned_ids:
+            title = f"{_name(author)} mentioned you on “{task.display_title}”"
+            icon, accent = "📣", "#7c3aed"
+        else:
+            title = f"New message on “{task.display_title}” from {_name(author)}"
+            icon, accent = "💬", "#0ea5e9"
+        ok = notify_task(person, task, title, body, actor=author, icon=icon, accent=accent,
+                         subject=f"{icon} {title}", headline=title, button="Reply in the task",
+                         extra=[("From", _name(author))])
+        if ok is False:
+            failures += 1
+    return comment, failures

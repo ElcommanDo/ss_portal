@@ -7,7 +7,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from .api_auth import make_token
-from .models import (Assignement, CustomUser, Notification, Project, RescheduleRequest, TaskActivity,
+from .models import (ActivityType, Assignement, CustomUser, Notification, Project, RescheduleRequest, TaskActivity, TaskComment,
                      Team, Timesheet, TimesheetEntry)
 from .task_utils import grouped_members, visible_employees
 
@@ -274,7 +274,7 @@ class TimesheetWithoutStatusTests(TasksTestBase):
     def test_add_timesheet_and_lists_and_reports_work(self):
         self.client.force_login(self.eng1)
         self.client.post(reverse("add_timesheet"), {
-            "project": self.project.id, "task_description": "work", "task_type": "Delivery",
+            "project": self.project.id, "task_description": "work", "task_type": "Delivery", "activity_type": ActivityType.objects.first().pk,
             "work_date_logged": date.today().isoformat(), "start_time": "09:00", "end_time": "11:00",
         })
         entry = TimesheetEntry.objects.get(user=self.eng1)
@@ -376,7 +376,7 @@ class CreatorNotificationTests(TasksTestBase):
         t = self.task(self.eng1, creator=self.lead, title="Logged job")
         self.client.force_login(self.eng1)
         self.client.post(reverse("add_timesheet"), {
-            "project": self.project.id, "task_description": "wrote the API", "task_type": "Delivery",
+            "project": self.project.id, "task_description": "wrote the API", "task_type": "Delivery", "activity_type": ActivityType.objects.first().pk,
             "work_date_logged": date.today().isoformat(), "start_time": "09:00", "end_time": "12:00",
             "task": t.id,
         })
@@ -392,7 +392,7 @@ class CreatorNotificationTests(TasksTestBase):
     def test_timesheet_without_task_sends_nothing(self):
         self.client.force_login(self.eng1)
         self.client.post(reverse("add_timesheet"), {
-            "project": self.project.id, "task_description": "misc", "task_type": "Delivery",
+            "project": self.project.id, "task_description": "misc", "task_type": "Delivery", "activity_type": ActivityType.objects.first().pk,
             "work_date_logged": date.today().isoformat(), "start_time": "09:00", "end_time": "10:00",
         })
         self.assertEqual(len(mail.outbox), 0)
@@ -846,3 +846,198 @@ class EmailSettingsTests(TasksTestBase):
         self.client.post(self.url, {"action": "disable"})
         cfg.refresh_from_db()
         self.assertFalse(cfg.is_active)
+
+
+class SortingAndSearchTests(TasksTestBase):
+    def _ids(self, resp, key):
+        return [t.id for t in resp.context[key]]
+
+    def test_default_order_is_planned_start_nearest_first(self):
+        later = self.task(self.eng1, title="later")
+        later.start_plan_date = date.today() + timedelta(days=9)
+        later.save()
+        soon = self.task(self.eng1, title="soon")
+        soon.start_plan_date = date.today() + timedelta(days=1)
+        soon.save()
+        undated = self.task(self.eng1, title="undated")
+        undated.start_plan_date = None
+        undated.save()
+        self.client.force_login(self.eng1)
+        resp = self.client.get(reverse("missions_list"))
+        self.assertEqual(self._ids(resp, "assigned_tasks_to_me"), [soon.id, later.id, undated.id])
+        self.assertContains(resp, 'aria-sort="ascending"')
+
+    def test_header_click_sorts_title_asc_then_desc(self):
+        b = self.task(self.eng1, title="Bravo")
+        a = self.task(self.eng1, title="alpha")
+        c = self.task(self.eng1, title="Charlie")
+        self.client.force_login(self.eng1)
+        asc = self.client.get(reverse("missions_list"), {"s_assigned": "title"})
+        self.assertEqual(self._ids(asc, "assigned_tasks_to_me"), [a.id, b.id, c.id])
+        self.assertContains(asc, "s_assigned=-title")  # next click flips to descending
+        desc = self.client.get(reverse("missions_list"), {"s_assigned": "-title"})
+        self.assertEqual(self._ids(desc, "assigned_tasks_to_me"), [c.id, b.id, a.id])
+        bad = self.client.get(reverse("missions_list"), {"s_assigned": "body; drop"})
+        self.assertEqual(bad.status_code, 200)
+
+    def test_search_by_task_number_and_title(self):
+        t1 = self.task(self.eng1, title="Install server")
+        t2 = self.task(self.eng1, title="Write report")
+        self.client.force_login(self.eng1)
+        by_no = self.client.get(reverse("missions_list"), {"q": f"#{t2.id}"})
+        self.assertEqual(self._ids(by_no, "assigned_tasks_to_me"), [t2.id])
+        by_word = self.client.get(reverse("missions_list"), {"q": "server"})
+        self.assertEqual(self._ids(by_word, "assigned_tasks_to_me"), [t1.id])
+        self.assertContains(by_word, f'href="/tasks/{t1.id}/" class="task-no"', html=False)
+
+
+class StatusWithNotesTests(TasksTestBase):
+    def test_labels(self):
+        t = self.task(self.eng1)
+        self.assertEqual(t.get_status_display(), "New")
+        self.assertEqual([l for _, l in Assignement.STATUS_CHOICES],
+                         ["New", "In Progress", "Complete", "Cancelled", "Pending", "Closed", "Reopen"])
+
+    def test_assignee_sets_pending_with_required_note(self):
+        t = self.task(self.eng1, creator=self.lead)
+        self.client.force_login(self.eng1)
+        url = reverse("task_set_status", args=[t.id])
+        self.client.post(url, {"status": "Pending", "note": ""})
+        t.refresh_from_db()
+        self.assertEqual(t.status, "Assigned")
+        mail.outbox.clear()
+        self.client.post(url, {"status": "Pending", "note": "Waiting for client access"})
+        t.refresh_from_db()
+        self.assertEqual(t.status, "Pending")
+        act = t.activities.filter(kind="status").first()
+        self.assertEqual(act.message, "Waiting for client access")
+        self.assertEqual((act.old_value, act.new_value), ("New", "Pending"))
+        self.assertEqual([m.to for m in mail.outbox], [[self.lead.email]])
+        self.assertIn("Waiting for client access", mail.outbox[0].alternatives[0][0])
+
+    def test_assignee_cannot_cancel_but_supervisor_can(self):
+        t = self.task(self.eng1, creator=self.lead)
+        self.client.force_login(self.eng1)
+        page = self.client.get(reverse("task_detail", args=[t.id]))
+        self.assertNotIn("Cancelled", [v for v, _ in page.context["status_options"]])
+        self.client.post(reverse("task_set_status", args=[t.id]), {"status": "Cancelled", "note": "x"})
+        t.refresh_from_db()
+        self.assertEqual(t.status, "Assigned")
+
+        self.client.force_login(self.lead)
+        mail.outbox.clear()
+        self.client.post(reverse("task_set_status", args=[t.id]), {"status": "Cancelled", "note": "Client dropped it"})
+        t.refresh_from_db()
+        self.assertEqual(t.status, "Cancelled")
+        self.assertIn([self.eng1.email], [m.to for m in mail.outbox])  # the assignee is told
+
+    def test_close_and_reopen_from_status_card(self):
+        t = self.task(self.eng1, creator=self.lead, status="Completed")
+        self.client.force_login(self.lead)
+        self.client.post(reverse("task_set_status", args=[t.id]), {"status": "Closed"})
+        t.refresh_from_db()
+        self.assertEqual((t.status, t.closed_by), ("Closed", self.lead))
+        self.client.post(reverse("task_set_status", args=[t.id]), {"status": "Reopened", "note": "Fix the totals"})
+        t.refresh_from_db()
+        self.assertEqual(t.status, "Reopened")
+        self.assertIsNone(t.closed_by)
+
+    def test_stranger_cannot_change_status(self):
+        t = self.task(self.eng1, creator=self.lead)
+        self.client.force_login(self.feng)
+        self.client.post(reverse("task_set_status", args=[t.id]), {"status": "InProgress"})
+        t.refresh_from_db()
+        self.assertEqual(t.status, "Assigned")
+
+
+class TaskChatTests(TasksTestBase):
+    def test_comment_with_mention_notifies_and_emails(self):
+        t = self.task(self.eng1, creator=self.lead)
+        self.client.force_login(self.eng1)
+        mail.outbox.clear()
+        resp = self.client.post(reverse("task_comment", args=[t.id]),
+                                {"body": "Blocked on the VPN, @feng can you help? cc @nobody"})
+        self.assertRedirects(resp, reverse("task_detail", args=[t.id]) + "#chat", fetch_redirect_response=False)
+        c = TaskComment.objects.get(task=t)
+        self.assertEqual(list(c.mentions.all()), [self.feng])
+        recipients = sorted(m.to[0] for m in mail.outbox)
+        self.assertEqual(recipients, sorted([self.feng.email, self.lead.email]))  # mentioned + creator, not the author
+        feng_mail = next(m for m in mail.outbox if m.to == [self.feng.email])
+        self.assertIn("mentioned you", feng_mail.subject)
+        self.assertTrue(Notification.objects.filter(recipient=self.feng, task=t).exists())
+
+        # The mentioned person can now open the task and sees the highlighted mention.
+        self.client.force_login(self.feng)
+        page = self.client.get(reverse("task_detail", args=[t.id]))
+        self.assertEqual(page.status_code, 200)
+        self.assertContains(page, '<span class="mention">@feng</span>')
+
+        # Their reply reaches everyone following the task (assignee + creator).
+        mail.outbox.clear()
+        self.client.post(reverse("task_comment", args=[t.id]), {"body": "On it <b>now</b>"})
+        self.assertEqual(sorted(m.to[0] for m in mail.outbox), sorted([self.eng1.email, self.lead.email]))
+        page = self.client.get(reverse("task_detail", args=[t.id]))
+        self.assertContains(page, "On it &lt;b&gt;now&lt;/b&gt;")
+
+    def test_stranger_cannot_post(self):
+        t = self.task(self.eng1, creator=self.lead)
+        self.client.force_login(self.feng)
+        self.client.post(reverse("task_comment", args=[t.id]), {"body": "hi"})
+        self.assertFalse(TaskComment.objects.exists())
+
+    def test_api_comments_and_set_status(self):
+        t = self.task(self.eng1, creator=self.lead)
+        h = {"HTTP_AUTHORIZATION": f"Token {make_token(self.eng1)}"}
+        r = self.client.post(f"/api/v1/missions/{t.id}/comments/", data=json.dumps({"body": "hello @techlead"}),
+                             content_type="application/json", **h)
+        self.assertEqual(r.status_code, 201, r.content)
+        r = self.client.get(f"/api/v1/missions/{t.id}/comments/", **h)
+        self.assertEqual(r.json()["comments"][0]["mentions"][0]["username"], "techlead")
+        r = self.client.post(f"/api/v1/missions/{t.id}/set-status/",
+                             data=json.dumps({"status": "Pending", "note": "waiting"}),
+                             content_type="application/json", **h)
+        self.assertEqual(r.status_code, 200, r.content)
+        t.refresh_from_db()
+        self.assertEqual(t.status, "Pending")
+
+
+class ActivityTypeTests(TasksTestBase):
+    def test_seeded_list(self):
+        self.assertEqual(list(ActivityType.objects.values_list("name", flat=True)),
+                         ["Delivery", "Preparation", "Learning", "Analysis", "Execution",
+                          "Communication", "Documentation", "Testing", "Other"])
+
+    def test_logging_time_requires_and_saves_activity_type(self):
+        self.client.force_login(self.eng1)
+        base = {"work_date_logged": date.today().isoformat(), "start_time": "09:00", "end_time": "11:00",
+                "project": self.project.id, "task_description": "work", "task_type": "Delivery"}
+        self.client.post(reverse("add_timesheet"), base)
+        self.assertFalse(TimesheetEntry.objects.exists())
+        testing = ActivityType.objects.get(name="Testing")
+        self.client.post(reverse("add_timesheet"), dict(base, activity_type=testing.pk))
+        self.assertEqual(TimesheetEntry.objects.get().activity_type, testing)
+
+    def test_admin_page_edits_list(self):
+        self.client.force_login(self.eng1)
+        self.assertEqual(self.client.get(reverse("activity_types")).status_code, 403)
+        self.client.force_login(self.admin)
+        self.client.post(reverse("activity_types"), {"action": "add", "name": "Support"})
+        sup = ActivityType.objects.get(name="Support")
+        self.client.post(reverse("activity_types"), {"action": "save", "id": sup.pk, "name": "Customer Support",
+                                                     "sort_order": 5, "is_active": "on"})
+        sup.refresh_from_db()
+        self.assertEqual((sup.name, sup.sort_order, sup.is_active), ("Customer Support", 5, True))
+        # A type used by entries is switched off, not deleted.
+        TimesheetEntry.objects.create(user=self.eng1, project=self.project, task_description="d", hours=1,
+                                      work_date=date.today(), activity_type=sup)
+        self.client.post(reverse("activity_types"), {"action": "delete", "id": sup.pk})
+        sup.refresh_from_db()
+        self.assertFalse(sup.is_active)
+        other = ActivityType.objects.get(name="Other")
+        self.client.post(reverse("activity_types"), {"action": "delete", "id": other.pk})
+        self.assertFalse(ActivityType.objects.filter(pk=other.pk).exists())
+        # Switched-off types are not offered when logging time.
+        self.client.force_login(self.eng1)
+        page = self.client.get(reverse("add_timesheet"))
+        self.assertNotContains(page, ">Customer Support</option>")
+        self.assertContains(page, ">Testing</option>")
