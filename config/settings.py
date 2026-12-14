@@ -150,5 +150,19 @@ DEFAULT_FROM_EMAIL = 'SmartSystem Portal <abdelrhman2350342@gmail.com>'
 # Override with the SITE_URL environment variable (e.g. for a staging server).
 import os
 SITE_URL = os.environ.get('SITE_URL', 'https://selfservice.smartsystemme.com').rstrip('/')
+
+# Google Calendar (tasks are added to the employee's calendar when started).
+# Create an OAuth client (type "Web application") in Google Cloud Console with the
+# redirect URI  <SITE_URL>/google/callback/  and put the values in the environment
+# or in config/local_settings.py (git-ignored) on the server.
+GOOGLE_OAUTH_CLIENT_ID = os.environ.get('GOOGLE_OAUTH_CLIENT_ID', '')
+GOOGLE_OAUTH_CLIENT_SECRET = os.environ.get('GOOGLE_OAUTH_CLIENT_SECRET', '')
+GOOGLE_OAUTH_REDIRECT_URI = os.environ.get('GOOGLE_OAUTH_REDIRECT_URI', '')  # default: SITE_URL + /google/callback/
 # For local testing (Prints to console)
 # EMAIL_BACKEND = 'django.core.mail.backends.console.EmailBackend'
+
+# Server-only overrides and secrets (config/local_settings.py is git-ignored).
+try:
+    from .local_settings import *  # noqa: F401,F403
+except ImportError:
+    pass

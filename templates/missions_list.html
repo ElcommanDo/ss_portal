@@ -46,6 +46,11 @@
     .task-link { color: var(--cmd-dark); text-decoration: none; }
     .task-link:hover { color: var(--cmd-accent); text-decoration: underline; }
     .meta { font-size: .72rem; color: #94a3b8; }
+    .tentative-badge { background: #f3e8ff; color: #7e22ce; border: 1px solid #e9d5ff; font-size: .66rem; vertical-align: middle; }
+    .tentative-switch { font-size: .72rem; color: #7e22ce; min-height: 0; }
+    .tentative-switch .form-check-input { cursor: pointer; }
+    .tentative-switch .form-check-input:checked { background-color: #a855f7; border-color: #a855f7; }
+    .gcal-pill { border: 1px solid #bbf7d0; background: #f0fdf4; color: #166534; border-radius: 999px; padding: .35rem .5rem .35rem .9rem; font-size: .8rem; }
     .project-chip { background: #eef2ff; color: #4338ca; border: 1px solid #c7d2fe; font-weight: 600; font-size: .68rem; vertical-align: middle; }
     .requests-card { border-radius: 20px; overflow: hidden; border-left: 5px solid #f59e0b !important; }
     .requests-card .card-header { background: #fffbeb; }
@@ -78,6 +83,22 @@
 
     <div class="d-flex justify-content-between align-items-center mb-4 flex-wrap gap-2">
         <h1 class="h2 fw-bold mb-0"><i class="fas fa-list-check me-2"></i>Tasks</h1>
+        <div class="d-flex gap-2 flex-wrap align-items-center">
+        {% if google_link %}
+            <form method="post" action="{% url 'google_disconnect' %}" class="gcal-pill d-flex align-items-center gap-2"
+                  onsubmit="return confirm('Disconnect Google Calendar? Tasks you start will no longer be added.');">
+                {% csrf_token %}<input type="hidden" name="next" value="{{ request.get_full_path }}">
+                <i class="fab fa-google"></i>
+                <span>Calendar: <strong>{{ google_link.google_email }}</strong></span>
+                <button type="submit" class="btn btn-sm btn-link text-danger p-0 px-1" title="Disconnect"><i class="fas fa-link-slash"></i></button>
+            </form>
+        {% else %}
+            <button class="btn btn-outline-success rounded-pill px-4 shadow-sm" data-bs-toggle="modal" data-bs-target="#googleConnectModal"
+                    {% if not google_configured %}title="Google Calendar is not set up on the server yet"{% endif %}>
+                <i class="fab fa-google me-2"></i>Connect Google Calendar
+            </button>
+        {% endif %}
+        </div>
         {% if is_task_manager %}
         <div class="d-flex gap-2">
             <a href="{% url 'task_sheet_create' %}" class="btn btn-dark rounded-pill px-4 shadow-sm">
@@ -111,14 +132,14 @@
 
                     {% for group in member_groups %}
                     <div class="team-group" data-group>
-                        <div class="team-group-head" data-bs-toggle="collapse" data-bs-target="#grp-{{ group.key }}" aria-expanded="true">
+                        <div class="team-group-head collapsed" data-bs-toggle="collapse" data-bs-target="#grp-{{ group.key }}" aria-expanded="false">
                             <span class="fw-bold small"><i class="fas fa-chevron-down chev me-2"></i>{{ group.title }}</span>
                             <span>
                                 <span class="badge bg-light text-dark border" title="Members">{{ group.members|length }}</span>
                                 <span class="badge {% if group.open_total %}bg-warning text-dark{% else %}bg-success{% endif %}" title="Open tasks in this team">{{ group.open_total }}</span>
                             </span>
                         </div>
-                        <div class="collapse show team-collapse" id="grp-{{ group.key }}">
+                        <div class="collapse team-collapse" id="grp-{{ group.key }}">
                             {% for m in group.members %}
                             <a href="?employee={{ m.id }}" class="member-row {% if selected_employee and selected_employee.id == m.id %}active{% endif %}" data-member="{{ m.name|lower }} {{ m.username|lower }}">
                                 <span class="d-flex align-items-center">
@@ -179,13 +200,65 @@
             </div>
             {% endif %}
 
+            {# ---------------- ASSIGNED TO ME ---------------- #}
+            <div class="card border-0 shadow-sm mb-5" style="border-radius: 20px; overflow: hidden;">
+                <div class="card-header bg-white py-3 border-0">
+                    <h5 class="mb-0 fw-bold text-success"><i class="fas fa-inbox me-2"></i>Assigned to Me</h5>
+                </div>
+                <div class="card-body p-0">
+                    {% if assigned_tasks_to_me %}
+                    <div class="table-responsive">
+                        <table class="table align-middle mb-0">
+                            <thead class="table-light">
+                                <tr>
+                                    <th class="ps-4">Title</th>
+                                    <th>Priority</th>
+                                    <th>Created By</th>
+                                    <th>Planned Start</th>
+                                    <th>Planned Finish</th>
+                                    <th>Status</th>
+                                    <th class="text-end pe-4">Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {% for task in assigned_tasks_to_me %}
+                                {% include "partials/task_row.html" with mode="assignee" %}
+                                {% endfor %}
+                            </tbody>
+                        </table>
+                    </div>
+                    {% if assigned_tasks_to_me.has_other_pages %}
+                    <div class="pagination-container">
+                        <nav class="mag-pagination">
+                            {% if assigned_tasks_to_me.has_previous %}
+                                <a href="?p_assigned={{ assigned_tasks_to_me.previous_page_number }}&p_created={{ created_tasks_by_me.number|default:1 }}&p_forwarded={{ forwarded_tasks.number|default:1 }}&employee={{ request.GET.employee|default:'' }}&status={{ status_filter }}" class="mag-page-link"><i class="fas fa-chevron-left"></i></a>
+                            {% endif %}
+                            {% for num in assigned_tasks_to_me.paginator.page_range %}
+                                {% if assigned_tasks_to_me.number == num %}
+                                    <span class="mag-page-link active">{{ num }}</span>
+                                {% elif num > assigned_tasks_to_me.number|add:'-3' and num < assigned_tasks_to_me.number|add:'3' %}
+                                    <a href="?p_assigned={{ num }}&p_created={{ created_tasks_by_me.number|default:1 }}&p_forwarded={{ forwarded_tasks.number|default:1 }}&employee={{ request.GET.employee|default:'' }}&status={{ status_filter }}" class="mag-page-link">{{ num }}</a>
+                                {% endif %}
+                            {% endfor %}
+                            {% if assigned_tasks_to_me.has_next %}
+                                <a href="?p_assigned={{ assigned_tasks_to_me.next_page_number }}&p_created={{ created_tasks_by_me.number|default:1 }}&p_forwarded={{ forwarded_tasks.number|default:1 }}&employee={{ request.GET.employee|default:'' }}&status={{ status_filter }}" class="mag-page-link"><i class="fas fa-chevron-right"></i></a>
+                            {% endif %}
+                        </nav>
+                    </div>
+                    {% endif %}
+                    {% else %}
+                    <p class="text-center py-5 text-muted">No tasks assigned to you.</p>
+                    {% endif %}
+                </div>
+            </div>
+
             {% if is_task_manager %}
-            {# ---------------- CREATED BY ME / SELECTED MEMBER ---------------- #}
+            {# ---------------- ASSIGNED BY ME (created) / SELECTED MEMBER ---------------- #}
             <div class="card border-0 shadow-sm mb-5" style="border-radius: 20px; overflow: hidden;">
                 <div class="card-header bg-white py-3 border-0 d-flex justify-content-between align-items-center flex-wrap gap-2">
                     <h5 class="mb-0 fw-bold text-primary">
                         <i class="fas fa-tasks me-2"></i>
-                        {% if selected_employee %}Tasks of {{ selected_employee.full_name }}{% else %}Tasks Created by Me{% endif %}
+                        {% if selected_employee %}Tasks of {{ selected_employee.full_name }}{% else %}Assigned by Me{% endif %}
                     </h5>
                     <form method="get" class="d-flex gap-2">
                         {% if selected_employee %}<input type="hidden" name="employee" value="{{ selected_employee.id }}">{% endif %}
@@ -297,58 +370,6 @@
                 </div>
             </div>
             {% endif %}
-
-            {# ---------------- ASSIGNED TO ME ---------------- #}
-            <div class="card border-0 shadow-sm mb-5" style="border-radius: 20px; overflow: hidden;">
-                <div class="card-header bg-white py-3 border-0">
-                    <h5 class="mb-0 fw-bold text-success"><i class="fas fa-inbox me-2"></i>Assigned to Me</h5>
-                </div>
-                <div class="card-body p-0">
-                    {% if assigned_tasks_to_me %}
-                    <div class="table-responsive">
-                        <table class="table align-middle mb-0">
-                            <thead class="table-light">
-                                <tr>
-                                    <th class="ps-4">Title</th>
-                                    <th>Priority</th>
-                                    <th>Created By</th>
-                                    <th>Planned Start</th>
-                                    <th>Planned Finish</th>
-                                    <th>Status</th>
-                                    <th class="text-end pe-4">Actions</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                {% for task in assigned_tasks_to_me %}
-                                {% include "partials/task_row.html" with mode="assignee" %}
-                                {% endfor %}
-                            </tbody>
-                        </table>
-                    </div>
-                    {% if assigned_tasks_to_me.has_other_pages %}
-                    <div class="pagination-container">
-                        <nav class="mag-pagination">
-                            {% if assigned_tasks_to_me.has_previous %}
-                                <a href="?p_assigned={{ assigned_tasks_to_me.previous_page_number }}&p_created={{ created_tasks_by_me.number|default:1 }}&p_forwarded={{ forwarded_tasks.number|default:1 }}&employee={{ request.GET.employee|default:'' }}&status={{ status_filter }}" class="mag-page-link"><i class="fas fa-chevron-left"></i></a>
-                            {% endif %}
-                            {% for num in assigned_tasks_to_me.paginator.page_range %}
-                                {% if assigned_tasks_to_me.number == num %}
-                                    <span class="mag-page-link active">{{ num }}</span>
-                                {% elif num > assigned_tasks_to_me.number|add:'-3' and num < assigned_tasks_to_me.number|add:'3' %}
-                                    <a href="?p_assigned={{ num }}&p_created={{ created_tasks_by_me.number|default:1 }}&p_forwarded={{ forwarded_tasks.number|default:1 }}&employee={{ request.GET.employee|default:'' }}&status={{ status_filter }}" class="mag-page-link">{{ num }}</a>
-                                {% endif %}
-                            {% endfor %}
-                            {% if assigned_tasks_to_me.has_next %}
-                                <a href="?p_assigned={{ assigned_tasks_to_me.next_page_number }}&p_created={{ created_tasks_by_me.number|default:1 }}&p_forwarded={{ forwarded_tasks.number|default:1 }}&employee={{ request.GET.employee|default:'' }}&status={{ status_filter }}" class="mag-page-link"><i class="fas fa-chevron-right"></i></a>
-                            {% endif %}
-                        </nav>
-                    </div>
-                    {% endif %}
-                    {% else %}
-                    <p class="text-center py-5 text-muted">No tasks assigned to you.</p>
-                    {% endif %}
-                </div>
-            </div>
         </div>
     </div>
 </div>
@@ -420,10 +441,53 @@
                                 <label class="btn btn-outline-primary priority-btn" for="pLow">Low</label>
                             </div>
                         </div>
+                        <div class="col-12">
+                            <div class="form-check form-switch tentative-switch" style="font-size:.9rem;">
+                                <input class="form-check-input" type="checkbox" role="switch" name="is_tentative" id="qaTentative">
+                                <label class="form-check-label fw-semibold" for="qaTentative">Tentative dates</label>
+                                <span class="text-muted small ms-1">— the dates are provisional; the assignee is told they may change.</span>
+                            </div>
+                        </div>
                     </div>
                 </div>
                 <div class="modal-footer border-0 p-4 p-md-5 pt-0">
                     <button type="submit" class="btn btn-launch w-100 shadow-lg"><i class="fas fa-rocket me-2"></i>CREATE TASK</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+{# ---------------- GOOGLE CALENDAR: choose the account to link ---------------- #}
+<div class="modal fade" id="googleConnectModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content animate__animated animate__zoomIn">
+            <div class="modal-header-custom" style="background:#14532d;">
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
+                <i class="fab fa-google fa-2x mb-2" style="color:#bbf7d0;"></i>
+                <h4 class="fw-bold mb-0">Connect Google Calendar</h4>
+                <p class="small mb-0 opacity-75">Tasks you <strong>Start</strong> are added to this calendar as events.</p>
+            </div>
+            <form method="post" action="{% url 'google_connect' %}">
+                {% csrf_token %}
+                <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                <div class="p-4">
+                    {% if google_configured %}
+                    <label for="gEmail" class="form-label">Which Google account?</label>
+                    <input type="email" class="form-control" id="gEmail" name="google_email" value="{{ request.user.email }}"
+                           placeholder="name@gmail.com" autocomplete="email">
+                    <div class="form-text">It doesn't have to be your portal e-mail — type any Google account. Google will ask you to sign in and confirm.</div>
+                    {% else %}
+                    <div class="alert alert-warning mb-0 small">
+                        Google Calendar is not set up on the server yet. An administrator needs to add the Google OAuth client
+                        (<code>GOOGLE_OAUTH_CLIENT_ID</code> / <code>GOOGLE_OAUTH_CLIENT_SECRET</code>).
+                    </div>
+                    {% endif %}
+                </div>
+                <div class="px-4 pb-4">
+                    <button type="submit" class="btn btn-success w-100 rounded-4 p-3 fw-bold" {% if not google_configured %}disabled{% endif %}>
+                        CONTINUE TO GOOGLE <i class="fas fa-arrow-right ms-1"></i>
+                    </button>
                 </div>
             </form>
         </div>
@@ -528,6 +592,9 @@
         el.addEventListener('hide.bs.collapse', () => head.classList.add('collapsed'));
         el.addEventListener('show.bs.collapse', () => head.classList.remove('collapsed'));
     });
+    // Teams start collapsed; open only the team of the member being viewed.
+    const activeMember = document.querySelector('.member-row.active');
+    if (activeMember) bootstrap.Collapse.getOrCreateInstance(activeMember.closest('.team-collapse'), { toggle: false }).show();
     document.getElementById('memberSearch').addEventListener('input', function () {
         const q = this.value.trim().toLowerCase();
         document.querySelectorAll('[data-group]').forEach(g => {

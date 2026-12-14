@@ -134,9 +134,14 @@ def leads_employee(user, employee):
 
 
 def can_view_task(user, task):
-    return (user.pk in (task.employee_id, task.created_by_id)
+    """
+    Creator, current assignee, managers, the assignee's leader, and anyone who
+    handled the task along the way (forwarded it / appears in its history).
+    """
+    return (user.pk in (task.employee_id, task.created_by_id, task.distributed_by_id)
             or has_full_access(user)
-            or leads_employee(user, task.employee))
+            or leads_employee(user, task.employee)
+            or task.activities.filter(author=user).exists())
 
 
 def can_supervise_task(user, task):
@@ -218,7 +223,7 @@ def task_details(task):
         ("Created By", _name(task.created_by)),
         ("Planned Start", _fmt_date(task.start_plan_date)),
         ("Planned Finish", _fmt_date(task.end_plan_date or (task.deadline and timezone.localtime(task.deadline).date()))),
-    ]
+    ] + ([("Tentative", "Yes — these dates are provisional and may change")] if task.is_tentative else [])
 
 
 def notify_task(recipient, task, title, message="", *, actor=None, subject=None, headline=None,
@@ -264,6 +269,8 @@ def send_assignment(task, actor, *, routed=False, distributed=False):
         title = f"New task assigned: {task.display_title}"
         msg = f"Assigned by {_name(task.created_by)}."
         subject = f"🚀 New Task Assigned: {task.display_title}"
+    if task.is_tentative:
+        msg += " The dates are tentative (provisional) and may change."
     html = render_to_string("task_assigned_email.html", {
         "recipient": who, "task": task, "message": msg, "details": task_details(task),
         "distributed_by": actor if distributed else None,
@@ -370,7 +377,39 @@ def apply_reschedule(task, actor, new_start, new_end, reason=""):
     task.save()
     if old_end != new_end:
         log_activity(task, actor, "reschedule", reason, old_end or "-", new_end)
+    sync_calendar(task)
     return old_end
+
+
+def sync_calendar(task, create=False):
+    """Push the task to the assignee's Google Calendar (never raises)."""
+    from .google_calendar import sync_task_event
+    status, message = sync_task_event(task, create=create)
+    if status in ("created", "failed"):
+        log_activity(task, None, "calendar", message)
+    return status, message
+
+
+def set_tentative(task, actor, value):
+    """Creator marks the dates as tentative / confirmed; the assignee is told by e-mail + notification."""
+    value = bool(value)
+    if task.is_tentative == value:
+        return False
+    task.is_tentative = value
+    task.save(update_fields=["is_tentative", "updated_at"])
+    log_activity(task, actor, "tentative", "", "Yes" if not value else "No", "Yes" if value else "No")
+    if value:
+        title = f"Dates are now tentative: {task.display_title}"
+        msg = (f"{_name(actor)} marked the dates of this task as tentative — they are provisional and may change "
+               f"(planned {_fmt_date(task.start_plan_date)} → {_fmt_date(task.end_plan_date)}).")
+    else:
+        title = f"Dates confirmed: {task.display_title}"
+        msg = (f"{_name(actor)} confirmed the dates of this task "
+               f"(planned {_fmt_date(task.start_plan_date)} → {_fmt_date(task.end_plan_date)}).")
+    notify_task(task.employee, task, title, msg, actor=actor, icon="🕓" if value else "📌",
+                accent="#a855f7" if value else "#16a34a")
+    sync_calendar(task)
+    return True
 
 
 def submit_reschedule(task, user, new_start, new_end, reason=""):

@@ -20,13 +20,15 @@ from django.utils import timezone
 from django.utils.dateparse import parse_date
 from django.views.decorators.http import require_POST
 
-from .models import Assignement, CustomUser, Notification, Project, RescheduleRequest, TaskActivity
+from .models import (Assignement, CustomUser, GoogleCalendarLink, Notification, Project, RescheduleRequest,
+                     TaskActivity)
 from .task_utils import (
     absolute_url, can_manage_tasks, can_reschedule_task, can_supervise_task, can_view_task,
     decide_reschedule, distribute_task, grouped_members, log_activity, notify, notify_creator,
-    on_status_change, reschedule_approver, reschedule_needs_approval, send_assignment,
-    submit_reschedule, team_leader_of, visible_employees, visible_teams,
+    on_status_change, reschedule_approver, reschedule_needs_approval, send_assignment, set_tentative,
+    submit_reschedule, sync_calendar, team_leader_of, visible_employees, visible_teams,
 )
+from . import google_calendar
 
 
 def _is_ajax(request):
@@ -68,7 +70,7 @@ def _notify_assignment(request, task, routed_to_team=False):
 
 
 def create_task(request, *, employee=None, team=None, title, body, priority, project,
-                start_plan, end_plan, deadline=None):
+                start_plan, end_plan, deadline=None, tentative=False):
     """
     Create one task. When no employee is chosen but a team is, the task lands
     with that team's leader (who distributes it). Returns (task, error).
@@ -98,7 +100,17 @@ def create_task(request, *, employee=None, team=None, title, body, priority, pro
         deadline=deadline or _deadline_from(end_plan),
         start_plan_date=start_plan,
         end_plan_date=end_plan,
+        is_tentative=bool(tentative),
     )
+    # The history of every task starts at its creation.
+    if routed:
+        created_msg = (f"Created by {request.user.full_name} for team {team.title.replace('_', ' ')}"
+                       f" (landed with leader {employee.full_name}).")
+    else:
+        created_msg = f"Created by {request.user.full_name} and assigned to {employee.full_name}."
+    if tentative:
+        created_msg += " Dates are tentative."
+    log_activity(task, request.user, "created", created_msg, "", employee.full_name)
     if routed:
         log_activity(task, request.user, "routed",
                      f"Sent to team {team.title}; landed with leader {employee.full_name}.")
@@ -141,7 +153,8 @@ def missions_list(request):
             end_plan = timezone.localtime(deadline).date()
         task, err = create_task(request, employee=employee, team=team, title=title,
                                 body=(data.get("body") or "").strip(), priority=data.get("priority"),
-                                project=project, start_plan=start_plan, end_plan=end_plan, deadline=deadline)
+                                project=project, start_plan=start_plan, end_plan=end_plan, deadline=deadline,
+                                tentative=data.get("is_tentative") in ("on", "1", "true"))
         if err:
             messages.error(request, f"Task not created: {err}.")
             return redirect("missions_list")
@@ -196,6 +209,8 @@ def missions_list(request):
                           .select_related("task", "task__project", "requested_by").order_by("created_at"))
 
     groups = grouped_members(user) if manager else []
+    from .google_calendar import is_configured as google_configured
+    google_link = GoogleCalendarLink.objects.filter(user=user).first()
     return render(request, "missions_list.html", {
         "is_task_manager": manager,
         "employees": employees.order_by("full_name"),
@@ -210,6 +225,8 @@ def missions_list(request):
         "now": timezone.now(),
         "today": timezone.localdate().isoformat(),
         "requests_to_decide": requests_to_decide,
+        "google_link": google_link,
+        "google_configured": google_configured(),
     })
 
 
@@ -246,7 +263,9 @@ def task_detail(request, task_id):
         "entries_count": totals["n"],
         "people_count": totals["people"],
         "by_member": by_member,
-        "activities": task.activities.select_related("author")[:50],
+        "activities": task.activities.select_related("author"),
+        "has_created_entry": task.activities.filter(kind="created").exists(),
+        "is_creator": user.pk == task.created_by_id,
         "can_reschedule": can_reschedule_task(user, task),
         "can_supervise": can_supervise_task(user, task),
         "is_assignee": user.pk == task.employee_id,
@@ -357,6 +376,12 @@ def mission_update(request, mission_id):
         if on_status_change(mission, user, old_status) is False:
             messages.warning(request, "Status updated, but the e-mail to the task creator could not be sent.")
         messages.success(request, f'Task status updated to: {mission.get_status_display()}')
+        if new_status == "InProgress" and is_assignee:
+            cal_status, cal_msg = sync_calendar(mission, create=True)
+            if cal_status == "created":
+                messages.info(request, f"📅 {cal_msg}")
+            elif cal_status == "failed":
+                messages.warning(request, cal_msg)
     else:
         messages.success(request, 'Task updated.')
     return _back(request)
@@ -585,7 +610,8 @@ def task_sheet_create(request):
                 task, err = create_task(request, employee=emp, team=team if emp is None else None,
                                         title=title, body=(row.get("description") or "").strip(),
                                         priority=row.get("priority"), project=project,
-                                        start_plan=start_plan, end_plan=end_plan)
+                                        start_plan=start_plan, end_plan=end_plan,
+                                        tentative=bool(row.get("is_tentative")))
                 if err:
                     errors.append(f"Row {i}: {err}.")
                 else:
@@ -665,3 +691,64 @@ def notification_open(request, pk):
 def notifications_read_all(request):
     Notification.objects.filter(recipient=request.user, is_read=False).update(is_read=True)
     return redirect(request.META.get("HTTP_REFERER") or "home")
+
+
+# ---------------------------------------------------------------------------
+# Tentative dates (task creator only)
+# ---------------------------------------------------------------------------
+@login_required
+@require_POST
+def task_tentative(request, task_id):
+    task = get_object_or_404(Assignement.objects.select_related("employee", "created_by"), id=task_id)
+    if request.user.pk != task.created_by_id:
+        messages.error(request, "Only the person who created the task can change its tentative flag.")
+        return _back(request)
+    value = request.POST.get("is_tentative") in ("on", "1", "true")
+    if set_tentative(task, request.user, value):
+        messages.success(request, f"“{task.display_title}” is now {'tentative' if value else 'confirmed'} — "
+                                  f"{task.employee.full_name} was notified.")
+    return _back(request)
+
+
+# ---------------------------------------------------------------------------
+# Google Calendar connection
+# ---------------------------------------------------------------------------
+@login_required
+@require_POST
+def google_connect(request):
+    """Send the user to Google to choose the account (any e-mail) whose calendar we use."""
+    if not google_calendar.is_configured():
+        messages.error(request, "Google Calendar is not set up on the server yet. Please contact the administrator.")
+        return _back(request)
+    request.session["google_next"] = request.POST.get("next") or reverse("missions_list")
+    hint = (request.POST.get("google_email") or "").strip()
+    return redirect(google_calendar.authorization_url(request, login_hint=hint))
+
+
+@login_required
+def google_callback(request):
+    nxt = request.session.pop("google_next", None) or reverse("missions_list")
+    if not nxt.startswith("/"):
+        nxt = reverse("missions_list")
+    if request.GET.get("error"):
+        messages.warning(request, "Google Calendar was not connected (access was not granted).")
+        return redirect(nxt)
+    if not google_calendar.check_state(request, request.GET.get("state")):
+        messages.error(request, "The Google sign-in expired or was not started here. Please try again.")
+        return redirect(nxt)
+    try:
+        link = google_calendar.connect_user(request.user, request.GET.get("code", ""))
+    except google_calendar.GoogleCalendarError as exc:
+        messages.error(request, f"Google Calendar was not connected: {exc}")
+        return redirect(nxt)
+    messages.success(request, f"📅 Google Calendar connected ({link.google_email}). "
+                              f"Tasks you start will be added to it automatically.")
+    return redirect(nxt)
+
+
+@login_required
+@require_POST
+def google_disconnect(request):
+    if google_calendar.disconnect_user(request.user):
+        messages.success(request, "Google Calendar disconnected.")
+    return _back(request)

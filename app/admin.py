@@ -80,3 +80,11 @@ class RescheduleRequestAdmin(admin.ModelAdmin):
     list_display = ("task", "requested_by", "approver", "old_end", "new_end", "status", "created_at", "decided_by")
     list_filter = ("status",)
     search_fields = ("task__title", "requested_by__full_name", "approver__full_name", "reason")
+
+
+@admin.register(models.GoogleCalendarLink)
+class GoogleCalendarLinkAdmin(admin.ModelAdmin):
+    list_display = ("user", "google_email", "connected_at")
+    search_fields = ("user__username", "user__full_name", "google_email")
+    exclude = ("refresh_token", "access_token")  # never show OAuth tokens
+    readonly_fields = ("user", "google_email", "token_expiry", "connected_at")

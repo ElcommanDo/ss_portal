@@ -592,3 +592,179 @@ class ForwardedByMeTests(TasksTestBase):
         Assignement.objects.filter(pk=t.pk).update(employee=self.lead)
         r = self.client.get(reverse("missions_list"))
         self.assertEqual(len(r.context["forwarded_tasks"]), 0)
+
+
+class LayoutAndHistoryTests(TasksTestBase):
+    def test_section_order_and_teams_collapsed(self):
+        self.task(self.eng1, creator=self.lead)
+        self.client.force_login(self.lead)
+        html = self.client.get(reverse("missions_list")).content.decode()
+        a, b, c = html.index(">Assigned to Me<"), html.index("Assigned by Me"), html.index(">Forwarded by Me<")
+        self.assertTrue(a < b < c)
+        self.assertNotIn("collapse show team-collapse", html)
+        self.assertIn('class="collapse team-collapse"', html)
+
+    def test_history_starts_at_creation_and_forwarded_person_sees_all(self):
+        self.client.force_login(self.admin)
+        self.client.post(reverse("missions_list"), {"team": self.tech.id, "title": "Hist", "end_plan_date": "2026-12-20"})
+        t = Assignement.objects.get(title="Hist")
+        self.client.force_login(self.lead)
+        self.client.post(reverse("task_transfer", args=[t.id]), {"new_employee": self.eng1.id})
+        kinds = list(t.activities.order_by("created_at", "id").values_list("kind", flat=True))
+        self.assertEqual(kinds[0], "created")
+        self.assertIn("distributed", kinds)
+        for viewer in (self.admin, self.lead, self.eng1):
+            self.client.force_login(viewer)
+            r = self.client.get(reverse("task_detail", args=[t.id]))
+            self.assertEqual(r.status_code, 200, viewer)
+            self.assertContains(r, "Created by Admin1")
+            self.assertContains(r, "Distributed")
+
+    def test_anyone_in_history_can_open_task(self):
+        t = self.task(self.eng1, creator=self.admin)
+        self.client.force_login(self.feng)
+        self.assertEqual(self.client.get(reverse("task_detail", args=[t.id])).status_code, 302)
+        TaskActivity.objects.create(task=t, author=self.feng, kind="distributed", message="handed over")
+        self.assertEqual(self.client.get(reverse("task_detail", args=[t.id])).status_code, 200)
+
+    def test_old_task_without_created_entry_shows_creation(self):
+        t = self.task(self.eng1, creator=self.lead)
+        self.client.force_login(self.eng1)
+        r = self.client.get(reverse("task_detail", args=[t.id]))
+        self.assertContains(r, "Created by Tech Leader")
+
+
+class TentativeTests(TasksTestBase):
+    def test_quick_add_tentative_goes_in_email_and_notification(self):
+        self.client.force_login(self.admin)
+        self.client.post(reverse("missions_list"), {"employee": self.eng1.id, "title": "Tent", "is_tentative": "on",
+                                                    "end_plan_date": "2026-12-20"})
+        t = Assignement.objects.get(title="Tent")
+        self.assertTrue(t.is_tentative)
+        self.assertIn("tentative", Notification.objects.get(recipient=self.eng1, task=t).message.lower())
+        self.assertIn("provisional", mail.outbox[0].alternatives[0][0])
+
+    def test_default_is_not_tentative(self):
+        self.assertFalse(self.task(self.eng1).is_tentative)
+
+    def test_creator_toggles_and_assignee_is_emailed(self):
+        t = self.task(self.eng1, creator=self.lead)
+        self.client.force_login(self.lead)
+        self.client.post(reverse("task_tentative", args=[t.id]), {"is_tentative": "on"})
+        t.refresh_from_db()
+        self.assertTrue(t.is_tentative)
+        self.assertEqual([m.to for m in mail.outbox], [[self.eng1.email]])
+        self.assertTrue(Notification.objects.filter(recipient=self.eng1, title__startswith="Dates are now tentative").exists())
+        self.client.post(reverse("task_tentative", args=[t.id]), {})  # unchecked -> confirmed
+        t.refresh_from_db()
+        self.assertFalse(t.is_tentative)
+        self.assertEqual(len(mail.outbox), 2)
+        self.assertTrue(Notification.objects.filter(recipient=self.eng1, title__startswith="Dates confirmed").exists())
+        self.assertEqual(t.activities.filter(kind="tentative").count(), 2)
+
+    def test_only_creator_can_toggle_and_sees_switch(self):
+        t = self.task(self.eng1, creator=self.admin)
+        self.client.force_login(self.lead)
+        self.client.post(reverse("task_tentative", args=[t.id]), {"is_tentative": "on"})
+        t.refresh_from_db()
+        self.assertFalse(t.is_tentative)
+        self.assertNotContains(self.client.get(reverse("task_detail", args=[t.id])), 'id="tentSwitch"')
+        self.client.force_login(self.admin)
+        self.assertContains(self.client.get(reverse("task_detail", args=[t.id])), 'id="tentSwitch"')
+
+    def test_api_tentative(self):
+        t = self.task(self.eng1, creator=self.lead)
+        h = {"HTTP_AUTHORIZATION": f"Token {make_token(self.lead)}"}
+        r = self.client.post(f"/api/v1/missions/{t.id}/tentative/", json.dumps({"is_tentative": True}),
+                             content_type="application/json", **h)
+        self.assertEqual(r.status_code, 200, r.content)
+        self.assertTrue(r.json()["mission"]["is_tentative"])
+
+
+class _Resp:
+    def __init__(self, code, data):
+        self.status_code, self._data = code, data
+
+    def json(self):
+        return self._data
+
+
+@override_settings(GOOGLE_OAUTH_CLIENT_ID="cid", GOOGLE_OAUTH_CLIENT_SECRET="secret")
+class GoogleCalendarTests(TasksTestBase):
+    def connect(self, user, email="me.personal@gmail.com"):
+        from unittest import mock
+        self.client.force_login(user)
+        r = self.client.post(reverse("google_connect"), {"google_email": email, "next": "/missions-list/"})
+        self.assertTrue(r["Location"].startswith("https://accounts.google.com/"))
+        self.assertIn("login_hint=me.personal%40gmail.com", r["Location"])
+        self.assertIn("select_account", r["Location"])
+        state = self.client.session["google_oauth_state"]
+        with mock.patch("app.google_calendar.requests.post",
+                        return_value=_Resp(200, {"access_token": "at", "refresh_token": "rt", "expires_in": 3600})), \
+             mock.patch("app.google_calendar.requests.get", return_value=_Resp(200, {"email": email})):
+            r = self.client.get(reverse("google_callback"), {"code": "abc", "state": state})
+        self.assertRedirects(r, "/missions-list/", fetch_redirect_response=False)
+
+    def test_connect_with_any_google_email(self):
+        from .models import GoogleCalendarLink
+        self.connect(self.eng1)
+        link = GoogleCalendarLink.objects.get(user=self.eng1)
+        self.assertEqual(link.google_email, "me.personal@gmail.com")
+        self.assertContains(self.client.get(reverse("missions_list")), "me.personal@gmail.com")
+
+    def test_callback_rejects_bad_state(self):
+        from .models import GoogleCalendarLink
+        self.client.force_login(self.eng1)
+        self.client.get(reverse("google_callback"), {"code": "abc", "state": "forged"})
+        self.assertFalse(GoogleCalendarLink.objects.filter(user=self.eng1).exists())
+
+    def test_start_adds_event_and_reschedule_updates_it(self):
+        from unittest import mock
+        self.connect(self.eng1)
+        t = self.task(self.eng1, creator=self.lead, project=self.project, title="Cal job", is_tentative=True)
+        with mock.patch("app.google_calendar.requests.post", return_value=_Resp(200, {"id": "evt1"})) as post:
+            self.client.post(reverse("mission_update", args=[t.id]), {"status": "InProgress"})
+        t.refresh_from_db()
+        self.assertEqual((t.google_event_id, t.google_event_user), ("evt1", self.eng1))
+        body = post.call_args.kwargs["json"]
+        self.assertEqual(body["status"], "tentative")
+        self.assertIn("Cal job", body["summary"])
+        self.assertEqual(body["end"]["date"], (t.end_plan_date + timedelta(days=1)).isoformat())
+        self.assertTrue(t.activities.filter(kind="calendar").exists())
+
+        self.client.force_login(self.lead)  # creator reschedules directly -> event moved
+        with mock.patch("app.google_calendar.requests.patch", return_value=_Resp(200, {"id": "evt1"})) as patch:
+            self.client.post(reverse("task_reschedule", args=[t.id]), {"end_plan_date": "2026-12-29"})
+        self.assertEqual(patch.call_args.kwargs["json"]["end"]["date"], "2026-12-30")
+
+    def test_start_without_connection_is_fine(self):
+        t = self.task(self.eng1, creator=self.lead)
+        self.client.force_login(self.eng1)
+        self.client.post(reverse("mission_update", args=[t.id]), {"status": "InProgress"})
+        t.refresh_from_db()
+        self.assertEqual((t.status, t.google_event_id), ("InProgress", ""))
+
+    def test_google_failure_does_not_block_start(self):
+        from unittest import mock
+        self.connect(self.eng1)
+        t = self.task(self.eng1, creator=self.lead)
+        with mock.patch("app.google_calendar.requests.post", return_value=_Resp(500, {})):
+            r = self.client.post(reverse("mission_update", args=[t.id]), {"status": "InProgress"}, follow=True)
+        t.refresh_from_db()
+        self.assertEqual(t.status, "InProgress")
+        self.assertContains(r, "Could not update Google Calendar")
+
+    @override_settings(GOOGLE_OAUTH_CLIENT_ID="", GOOGLE_OAUTH_CLIENT_SECRET="")
+    def test_not_configured(self):
+        self.client.force_login(self.eng1)
+        r = self.client.post(reverse("google_connect"), {"google_email": "x@gmail.com"})
+        self.assertNotIn("accounts.google.com", r["Location"])
+        self.assertContains(self.client.get(reverse("missions_list")), "not set up on the server yet")
+
+    def test_disconnect(self):
+        from unittest import mock
+        from .models import GoogleCalendarLink
+        self.connect(self.eng1)
+        with mock.patch("app.google_calendar.requests.post", return_value=_Resp(200, {})):
+            self.client.post(reverse("google_disconnect"))
+        self.assertFalse(GoogleCalendarLink.objects.filter(user=self.eng1).exists())

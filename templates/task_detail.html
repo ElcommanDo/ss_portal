@@ -39,6 +39,16 @@
                 <span class="badge {% if task.status == 'Assigned' %}bg-warning text-dark{% elif task.status == 'InProgress' %}bg-info{% elif task.status == 'Reopened' %}bg-danger{% elif task.status == 'Closed' %}bg-secondary{% else %}bg-success{% endif %}">{{ task.get_status_display }}</span>
                 <span class="badge bg-light text-dark border text-uppercase">{{ task.priority }} priority</span>
                 {% if pending_request %}<span class="badge bg-warning text-dark"><i class="fas fa-hourglass-half me-1"></i>Reschedule requested</span>{% endif %}
+                {% if task.is_tentative %}<span class="badge" style="background:#f3e8ff;color:#7e22ce;border:1px solid #e9d5ff;"><i class="fas fa-clock me-1"></i>Tentative dates</span>{% endif %}
+                {% if task.google_event_id %}<span class="badge bg-success-subtle text-success border border-success-subtle"><i class="fab fa-google me-1"></i>In Google Calendar</span>{% endif %}
+                {% if is_creator and task.status != 'Closed' %}
+                <form method="post" action="{% url 'task_tentative' task.id %}" class="form-check form-switch mb-0 ms-2" style="color:#7e22ce;">
+                    {% csrf_token %}<input type="hidden" name="next" value="{{ request.path }}">
+                    <input class="form-check-input" type="checkbox" role="switch" name="is_tentative" id="tentSwitch"
+                           {% if task.is_tentative %}checked{% endif %} onchange="this.form.submit()">
+                    <label class="form-check-label small fw-semibold" for="tentSwitch">Tentative</label>
+                </form>
+                {% endif %}
             </div>
         </div>
         <div class="d-flex flex-wrap gap-2">
@@ -46,7 +56,7 @@
                 {% if task.status == 'Assigned' or task.status == 'Reopened' or task.status == 'Pending' %}
                 <form method="post" action="{% url 'mission_update' task.id %}">
                     {% csrf_token %}<input type="hidden" name="status" value="InProgress"><input type="hidden" name="next" value="{{ request.path }}">
-                    <button class="btn btn-info text-white rounded-pill px-4"><i class="fas fa-play me-1"></i>Start</button>
+                    <button class="btn btn-info text-white rounded-pill px-4" {% if request.user.google_calendar %}title="Will also be added to your Google Calendar"{% endif %}><i class="fas fa-play me-1"></i>Start{% if request.user.google_calendar %} <i class="fab fa-google ms-1 small"></i>{% endif %}</button>
                 </form>
                 {% elif task.status == 'InProgress' %}
                 <form method="post" action="{% url 'mission_update' task.id %}">
@@ -148,15 +158,30 @@
                     <div class="timeline">
                         {% for a in activities %}
                         <div class="tl-item">
-                            <span class="tl-dot" style="background: {% if a.kind == 'reopen' or a.kind == 'reschedule_rejected' %}#ef4444{% elif a.kind == 'reschedule' %}#3b82f6{% elif a.kind == 'reschedule_request' %}#f59e0b{% elif a.kind == 'routed' or a.kind == 'distributed' %}#8b5cf6{% elif a.kind == 'status' or a.kind == 'closed' %}#10b981{% elif a.kind == 'timesheet' %}#0ea5e9{% else %}#94a3b8{% endif %};"></span>
-                            <div class="small fw-bold">{{ a.get_kind_display }}{% if a.kind == 'reschedule' or a.kind == 'reschedule_request' or a.kind == 'reschedule_rejected' or a.kind == 'status' or a.kind == 'distributed' %}: {{ a.old_value }} → {{ a.new_value }}{% endif %}</div>
+                            <span class="tl-dot" style="background: {% if a.kind == 'reopen' or a.kind == 'reschedule_rejected' %}#ef4444{% elif a.kind == 'reschedule' %}#3b82f6{% elif a.kind == 'reschedule_request' %}#f59e0b{% elif a.kind == 'routed' or a.kind == 'distributed' %}#8b5cf6{% elif a.kind == 'status' or a.kind == 'closed' %}#10b981{% elif a.kind == 'timesheet' %}#0ea5e9{% elif a.kind == 'created' %}#0f172a{% elif a.kind == 'tentative' %}#a855f7{% elif a.kind == 'calendar' %}#16a34a{% else %}#94a3b8{% endif %};"></span>
+                            <div class="small fw-bold">{{ a.get_kind_display }}{% if a.kind == 'reschedule' or a.kind == 'reschedule_request' or a.kind == 'reschedule_rejected' or a.kind == 'status' or a.kind == 'distributed' or a.kind == 'tentative' %}: {{ a.old_value }} → {{ a.new_value }}{% endif %}</div>
                             {% if a.message %}<div class="small" style="white-space: pre-wrap;">{{ a.message }}</div>{% endif %}
                             <div class="text-muted" style="font-size:.72rem;">{{ a.author.full_name|default:"System" }} · {{ a.created_at|date:"Y-m-d H:i" }}</div>
                         </div>
                         {% endfor %}
+                        {% if not has_created_entry %}
+                        <div class="tl-item">
+                            <span class="tl-dot" style="background:#0f172a;"></span>
+                            <div class="small fw-bold">Created</div>
+                            <div class="small">Created by {{ task.created_by.full_name }}.</div>
+                            <div class="text-muted" style="font-size:.72rem;">{{ task.created_by.full_name }} · {{ task.created_at|date:"Y-m-d H:i" }}</div>
+                        </div>
+                        {% endif %}
                     </div>
                     {% else %}
-                    <p class="text-muted small mb-0">Nothing has happened on this task yet.</p>
+                    <div class="timeline">
+                        <div class="tl-item">
+                            <span class="tl-dot" style="background:#0f172a;"></span>
+                            <div class="small fw-bold">Created</div>
+                            <div class="small">Created by {{ task.created_by.full_name }} and assigned to {{ task.employee.full_name }}.</div>
+                            <div class="text-muted" style="font-size:.72rem;">{{ task.created_by.full_name }} · {{ task.created_at|date:"Y-m-d H:i" }}</div>
+                        </div>
+                    </div>
                     {% endif %}
                 </div>
             </div>

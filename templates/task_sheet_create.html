@@ -124,7 +124,12 @@
             </select>
         </td>
         <td><input type="date" class="form-control form-control-sm row-start" aria-label="Planned start"></td>
-        <td><input type="date" class="form-control form-control-sm row-end" aria-label="Planned finish"></td>
+        <td>
+            <input type="date" class="form-control form-control-sm row-end" aria-label="Planned finish">
+            <label class="d-flex align-items-center gap-1 mt-1 small" style="color:#7e22ce; cursor:pointer;" title="The dates are provisional and may change">
+                <input type="checkbox" class="form-check-input m-0 row-tentative"> Tentative
+            </label>
+        </td>
         <td class="text-center pt-2"><button type="button" class="btn btn-sm text-danger remove-row-btn" aria-label="Remove row"><i class="fas fa-trash"></i></button></td>
     </tr>
 </template>
@@ -252,6 +257,7 @@ document.getElementById('sheetForm').addEventListener('submit', function (e) {
             priority: tr.querySelector('.row-priority').value,
             start_plan_date: tr.querySelector('.row-start').value,
             end_plan_date: tr.querySelector('.row-end').value,
+            is_tentative: tr.querySelector('.row-tentative').checked,
         };
         const blank = !row.title && !row.employee_ids.length && !row.team_id && !row.description;
         if (blank) return;

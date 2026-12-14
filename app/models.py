@@ -275,6 +275,12 @@ class Assignement(models.Model):
                                        related_name="distributed_assignements",
                                        verbose_name="Distributed By",
                                        help_text="Team leader who handed this task to the current assignee")
+    is_tentative = models.BooleanField(default=False, verbose_name="Tentative",
+                                       help_text="The planned dates are provisional and may change")
+    google_event_id = models.CharField(max_length=255, blank=True, default='',
+                                       help_text="Google Calendar event created when the task was started")
+    google_event_user = models.ForeignKey(CustomUser, on_delete=models.SET_NULL, null=True, blank=True,
+                                          related_name="+", help_text="Whose calendar holds google_event_id")
 
     OPEN_STATUSES = ('Assigned', 'InProgress', 'Reopened', 'Pending')
 
@@ -293,6 +299,7 @@ class TaskActivity(models.Model):
     """History log on a task: reopen feedback, reschedules, team routing."""
 
     KIND_CHOICES = [
+        ('created', 'Created'),
         ('reopen', 'Reopened'),
         ('reschedule', 'Rescheduled'),
         ('routed', 'Routed to team leader'),
@@ -303,6 +310,8 @@ class TaskActivity(models.Model):
         ('reschedule_request', 'Reschedule requested'),
         ('reschedule_rejected', 'Reschedule rejected'),
         ('closed', 'Closed'),
+        ('tentative', 'Tentative changed'),
+        ('calendar', 'Google Calendar'),
         ('comment', 'Comment'),
     ]
 
@@ -352,6 +361,21 @@ class RescheduleRequest(models.Model):
 
     def __str__(self):
         return f"Reschedule #{self.pk} for task #{self.task_id} ({self.status})"
+
+
+class GoogleCalendarLink(models.Model):
+    """A user's connected Google account (any Google e-mail they choose) for Calendar events."""
+
+    user = models.OneToOneField(CustomUser, on_delete=models.CASCADE, related_name="google_calendar")
+    google_email = models.EmailField()
+    refresh_token = models.TextField()
+    access_token = models.TextField(blank=True, default='')
+    token_expiry = models.DateTimeField(null=True, blank=True)
+    calendar_id = models.CharField(max_length=255, default='primary')
+    connected_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return f"{self.user.username} → {self.google_email}"
 
 
 class Notification(models.Model):

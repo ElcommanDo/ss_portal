@@ -5,6 +5,8 @@
         <span class="badge rounded-pill ms-1 project-chip" title="Project"><i class="fas fa-folder-open me-1"></i>{% if task.project %}{{ task.project.name }}{% else %}General{% endif %}</span>
         {% if mode == "assignee" and task.status == 'Assigned' %}<span class="badge bg-danger ms-1">NEW</span>{% endif %}
         {% if task.status == 'Reopened' %}<span class="badge bg-danger-subtle text-danger border border-danger-subtle ms-1">REOPENED</span>{% endif %}
+        {% if task.is_tentative %}<span class="badge tentative-badge ms-1" title="Tentative dates — provisional, may change"><i class="fas fa-clock me-1"></i>TENTATIVE</span>{% endif %}
+        {% if task.google_event_id %}<span class="ms-1 text-success" title="In Google Calendar"><i class="fab fa-google"></i></span>{% endif %}
         {% if task.has_pending_reschedule %}<span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle ms-1" title="A reschedule request is waiting for a decision"><i class="fas fa-hourglass-half me-1"></i>RESCHEDULE REQUESTED</span>{% endif %}
         <div>
             <span class="small text-muted desc-hover"
@@ -14,6 +16,15 @@
                 {{ task.body|truncatewords:9 }}
             </span>
         </div>
+        {% if task.created_by_id == request.user.id and task.status != 'Closed' %}
+        <form method="post" action="{% url 'task_tentative' task.id %}" class="form-check form-switch tentative-switch mb-0 mt-1">
+            {% csrf_token %}
+            <input type="hidden" name="next" value="{{ request.get_full_path }}">
+            <input class="form-check-input" type="checkbox" role="switch" name="is_tentative" id="tent-{{ task.id }}-{{ mode }}"
+                   {% if task.is_tentative %}checked{% endif %} onchange="this.form.submit()">
+            <label class="form-check-label" for="tent-{{ task.id }}-{{ mode }}">Tentative</label>
+        </form>
+        {% endif %}
         <div class="meta">
             #{{ task.id }}
             {% if mode == "supervisor" %} · <span class="text-uppercase fw-bold {% if task.priority|lower == 'high' %}text-danger{% elif task.priority|lower == 'medium' %}text-warning{% else %}text-info{% endif %}">{{ task.priority }}</span>{% endif %}

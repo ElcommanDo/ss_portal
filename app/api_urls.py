@@ -29,6 +29,7 @@ urlpatterns = [
     path("missions/<int:pk>/accept/", api.mission_accept, name="api_mission_accept"),
     path("missions/<int:pk>/remind/", api.mission_remind, name="api_mission_remind"),
     path("missions/<int:pk>/reschedule/", api.mission_reschedule, name="api_mission_reschedule"),
+    path("missions/<int:pk>/tentative/", api.mission_tentative, name="api_mission_tentative"),
     path("reschedule-requests/", api.reschedule_requests, name="api_reschedule_requests"),
     path("reschedule-requests/<int:pk>/decide/", api.reschedule_request_decide, name="api_reschedule_request_decide"),
     path("missions/<int:pk>/reopen/", api.mission_reopen, name="api_mission_reopen"),

@@ -67,7 +67,9 @@ from .task_utils import (
     on_timesheet_logged,
     reschedule_approver,
     reschedule_needs_approval,
+    set_tentative,
     submit_reschedule,
+    sync_calendar,
     visible_employees,
     visible_teams,
 )
@@ -229,6 +231,8 @@ def mission_json(m, now=None):
         "id": m.pk,
         "title": m.title,
         "body": m.body,
+        "is_tentative": m.is_tentative,
+        "in_google_calendar": bool(m.google_event_id),
         "priority": (m.priority or "").lower(),
         "status": status,
         "status_label": m.get_status_display(),
@@ -827,7 +831,8 @@ def _create_mission(request):
 
     m, err = create_task(request, employee=employee, team=team, title=title or body[:60], body=body,
                          priority=priority, project=project, start_plan=planned_start,
-                         end_plan=planned_finish, deadline=deadline)
+                         end_plan=planned_finish, deadline=deadline,
+                         tentative=bool(data.get("is_tentative")))
     if err:
         raise ApiError(f"Task not created: {err}.", field="team")
     email_sent = safe_send(_notify_assignment, request, m, routed_to_team=employee is None)
@@ -880,8 +885,22 @@ def mission_status(request, pk):
     email_sent = True
     if old_status != m.status:
         email_sent = on_status_change(m, request.user, old_status) is not False
+    calendar = None
+    if old_status != m.status and m.status == "InProgress":
+        cal_status, cal_msg = sync_calendar(m, create=True)
+        calendar = {"status": cal_status, "detail": cal_msg}
     return ok({"detail": f"Mission status successfully updated to: {m.get_status_display()}",
-               "mission": mission_json(m), "email_sent": email_sent})
+               "mission": mission_json(m), "email_sent": email_sent, "calendar": calendar})
+
+
+@api_view(["POST"])
+def mission_tentative(request, pk):
+    """Task creator marks the dates tentative / confirmed ({"is_tentative": true|false})."""
+    m = get_object_or_404(Assignement.objects.select_related("employee", "created_by", "project"), pk=pk)
+    if m.created_by_id != request.user.pk:
+        raise ApiError("Only the person who created the task can change its tentative flag.", 403)
+    changed = set_tentative(m, request.user, bool(read_json(request).get("is_tentative")))
+    return ok({"detail": "Updated." if changed else "No change.", "mission": mission_json(m)})
 
 
 @api_view(["POST"])
