@@ -173,6 +173,11 @@
                         <li><a class="dropdown-item" href="#" data-bs-toggle="modal" data-bs-target="#changePasswordModal">
                             <i class="fas fa-key me-2"></i> Change Password
                         </a></li>
+                        {% if request.user.is_superuser or request.user.role == 'admin' %}
+                        <li><a class="dropdown-item" href="{% url 'email_settings' %}">
+                            <i class="fas fa-envelope-open-text me-2"></i> Email Settings
+                        </a></li>
+                        {% endif %}
                         <li>
                             <a href="{% url 'logout' %}" class="dropdown-item">
                                 <i class="fas fa-sign-out-alt me-2"></i> Logout

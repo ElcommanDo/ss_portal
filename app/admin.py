@@ -88,3 +88,9 @@ class GoogleCalendarLinkAdmin(admin.ModelAdmin):
     search_fields = ("user__username", "user__full_name", "google_email")
     exclude = ("refresh_token", "access_token")  # never show OAuth tokens
     readonly_fields = ("user", "google_email", "token_expiry", "connected_at")
+
+
+@admin.register(models.EmailSettings)
+class EmailSettingsAdmin(admin.ModelAdmin):
+    list_display = ("email", "sender_name", "is_active", "last_test_ok", "updated_at")
+    exclude = ("password_encrypted",)  # set it from the Email Settings page

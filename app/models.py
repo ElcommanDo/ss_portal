@@ -363,6 +363,33 @@ class RescheduleRequest(models.Model):
         return f"Reschedule #{self.pk} for task #{self.task_id} ({self.status})"
 
 
+class EmailSettings(models.Model):
+    """
+    The account the portal sends e-mail from (one row). Set from the
+    "Email Settings" page; when inactive or missing, config/settings.py is used.
+    The app password is stored encrypted (see app/mail_settings.py).
+    """
+    sender_name = models.CharField(max_length=120, default="SmartSystem Portal")
+    email = models.EmailField(help_text="Gmail address that sends the portal e-mails")
+    password_encrypted = models.TextField(blank=True, default='')
+    host = models.CharField(max_length=255, default="smtp.gmail.com")
+    port = models.PositiveIntegerField(default=587)
+    use_tls = models.BooleanField(default=True)
+    is_active = models.BooleanField(default=True, help_text="Send portal e-mails through this account")
+    updated_by = models.ForeignKey(CustomUser, on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+    updated_at = models.DateTimeField(auto_now=True)
+    last_test_at = models.DateTimeField(null=True, blank=True)
+    last_test_ok = models.BooleanField(null=True, blank=True)
+    last_test_error = models.TextField(blank=True, default='')
+
+    class Meta:
+        verbose_name = "Email settings"
+        verbose_name_plural = "Email settings"
+
+    def __str__(self):
+        return f"{self.sender_name} <{self.email}>"
+
+
 class GoogleCalendarLink(models.Model):
     """A user's connected Google account (any Google e-mail they choose) for Calendar events."""
 

@@ -1,10 +1,11 @@
 
 from django.urls import path
 from . import views
-from . import task_views
+from . import task_views, settings_views
 urlpatterns = [
     path('', views.login_request, name='login'),
     path('logout/', views.logout_request, name='logout'),
+    path('settings/email/', settings_views.email_settings, name='email_settings'),
     
     path('home/', views.timesheet_dashboard, name='home'),
     path('add-timesheet/', views.timesheet_create, name='add_timesheet'),

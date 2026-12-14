@@ -768,3 +768,81 @@ class GoogleCalendarTests(TasksTestBase):
         with mock.patch("app.google_calendar.requests.post", return_value=_Resp(200, {})):
             self.client.post(reverse("google_disconnect"))
         self.assertFalse(GoogleCalendarLink.objects.filter(user=self.eng1).exists())
+
+
+class EmailSettingsTests(TasksTestBase):
+    url = "/settings/email/"
+
+    def post(self, **data):
+        base = {"email": "portal.sender@gmail.com", "app_password": "abcd efgh ijkl mnop", "sender_name": "SS Portal",
+                "host": "smtp.gmail.com", "port": "587", "use_tls": "on", "test_to": "admin@example.com", "action": "save"}
+        base.update(data)
+        return self.client.post(self.url, base)
+
+    def test_only_admins(self):
+        self.client.force_login(self.lead)
+        self.assertEqual(self.client.get(self.url).status_code, 403)
+        self.client.force_login(self.admin)
+        self.assertEqual(self.client.get(self.url).status_code, 200)
+
+    def test_password_stored_encrypted_and_spaces_removed(self):
+        from .mail_settings import decrypt_password
+        from .models import EmailSettings
+        self.client.force_login(self.admin)
+        self.post()
+        cfg = EmailSettings.objects.get()
+        self.assertNotIn("abcd", cfg.password_encrypted)
+        self.assertEqual(decrypt_password(cfg.password_encrypted), "abcdefghijklmnop")
+        self.assertNotContains(self.client.get(self.url), "abcd")
+        self.post(app_password="", sender_name="New name")  # empty keeps the saved password
+        cfg.refresh_from_db()
+        self.assertEqual((cfg.sender_name, decrypt_password(cfg.password_encrypted)), ("New name", "abcdefghijklmnop"))
+
+    def test_new_account_needs_password(self):
+        from .models import EmailSettings
+        self.client.force_login(self.admin)
+        self.post(app_password="")
+        self.assertFalse(EmailSettings.objects.exists())
+
+    def test_backend_uses_saved_account(self):
+        from unittest import mock
+        from django.core.mail import get_connection, send_mail
+        self.client.force_login(self.admin)
+        self.post()
+        conn = get_connection("app.mail_settings.DatabaseSMTPBackend")
+        self.assertEqual((conn.host, conn.port, conn.username, conn.password, conn.use_tls),
+                         ("smtp.gmail.com", 587, "portal.sender@gmail.com", "abcdefghijklmnop", True))
+        with mock.patch("django.core.mail.backends.smtp.EmailBackend._send", return_value=True) as sent, \
+             mock.patch("django.core.mail.backends.smtp.EmailBackend.open", return_value=False):
+            conn.connection = mock.Mock()
+            send_mail("s", "b", "Old <old@gmail.com>", ["x@example.com"], connection=conn)
+        self.assertEqual(sent.call_args.args[0].from_email, "SS Portal <portal.sender@gmail.com>")
+
+    def test_failed_test_does_not_switch_on(self):
+        import smtplib
+        from unittest import mock
+        from .models import EmailSettings
+        self.client.force_login(self.admin)
+        with mock.patch("app.settings_views.send_test_email", side_effect=smtplib.SMTPAuthenticationError(535, b"bad")):
+            r = self.post(action="test")
+        self.assertFalse(EmailSettings.objects.exists())  # first setup: nothing saved
+        self.assertContains(r, "App Password")
+        # a working account stays untouched when a changed setting fails its test
+        self.post()
+        with mock.patch("app.settings_views.send_test_email", side_effect=OSError("refused")):
+            self.post(action="test", host="127.0.0.1", port="1")
+        cfg = EmailSettings.objects.get()
+        self.assertEqual((cfg.host, cfg.port, cfg.is_active, cfg.last_test_ok), ("smtp.gmail.com", 587, True, False))
+
+    def test_successful_test_switches_on(self):
+        from unittest import mock
+        from .models import EmailSettings
+        self.client.force_login(self.admin)
+        with mock.patch("app.settings_views.send_test_email") as sent:
+            self.post(action="test")
+        self.assertEqual(sent.call_args.args[1:], ("abcdefghijklmnop", "admin@example.com"))
+        cfg = EmailSettings.objects.get()
+        self.assertTrue(cfg.is_active and cfg.last_test_ok)
+        self.client.post(self.url, {"action": "disable"})
+        cfg.refresh_from_db()
+        self.assertFalse(cfg.is_active)

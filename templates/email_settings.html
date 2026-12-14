@@ -1,0 +1,110 @@
+{% extends "base.html" %}
+{% block title %}Email Settings{% endblock %}
+
+{% block content %}
+<style>
+    .es-card { border: none; border-radius: 20px; }
+    .es-step { display: flex; gap: .75rem; margin-bottom: .9rem; }
+    .es-step .n { flex: 0 0 26px; height: 26px; border-radius: 50%; background: #0f172a; color: #fff; font-size: .8rem; font-weight: 700; display: flex; align-items: center; justify-content: center; }
+    .es-status { border-radius: 14px; padding: .9rem 1.1rem; }
+</style>
+<div class="container py-4" style="max-width: 1100px;">
+    <h1 class="h2 fw-bold mb-1"><i class="fas fa-envelope-open-text me-2"></i>Email Settings</h1>
+    <p class="text-muted mb-4">The Gmail account the portal sends all its e-mails from (tasks, timesheets, vacations…).</p>
+    {% for message in messages %}
+    <div class="alert alert-{% if message.tags == 'error' %}danger{% else %}{{ message.tags }}{% endif %} alert-dismissible fade show shadow-sm" role="alert" style="border-radius:14px;">
+        {{ message }}
+        <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+    </div>
+    {% endfor %}
+
+    <div class="row g-4">
+        <div class="col-lg-7">
+            <div class="es-status mb-3 {% if using_db %}bg-success-subtle text-success-emphasis{% else %}bg-warning-subtle text-warning-emphasis{% endif %}">
+                {% if using_db %}
+                <i class="fas fa-circle-check me-1"></i> E-mails are sent from <strong>{{ cfg.sender_name }} &lt;{{ cfg.email }}&gt;</strong>.
+                {% else %}
+                <i class="fas fa-triangle-exclamation me-1"></i> No account is switched on here — e-mails use the server default
+                {% if fallback_sender %}(<strong>{{ fallback_sender }}</strong>){% endif %}.
+                {% endif %}
+                {% if cfg.last_test_at %}
+                <div class="small mt-1">
+                    Last test {{ cfg.last_test_at|date:"Y-m-d H:i" }}:
+                    {% if cfg.last_test_ok %}<strong>sent OK</strong>{% else %}<strong>failed</strong> — {{ cfg.last_test_error }}{% endif %}
+                </div>
+                {% endif %}
+            </div>
+
+            <div class="card es-card shadow-sm">
+                <div class="card-body p-4">
+                    <form method="post" autocomplete="off">
+                        {% csrf_token %}
+                        <div class="mb-3">
+                            <label class="form-label fw-semibold" for="esEmail">Gmail address</label>
+                            <input type="email" class="form-control" id="esEmail" name="email" required placeholder="portal.sender@gmail.com"
+                                   value="{% if form.email %}{{ form.email }}{% else %}{{ cfg.email }}{% endif %}">
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label fw-semibold" for="esPass">App Password</label>
+                            <input type="password" class="form-control font-monospace" id="esPass" name="app_password" autocomplete="new-password"
+                                   placeholder="{% if has_password %}•••• •••• •••• ••••  (saved — leave empty to keep it){% else %}abcd efgh ijkl mnop{% endif %}">
+                            <div class="form-text">The 16-letter password Google gives you — <strong>not</strong> your normal Gmail password. Spaces are fine. It is stored encrypted and never shown again.</div>
+                        </div>
+                        <div class="mb-3">
+                            <label class="form-label fw-semibold" for="esName">Sender name</label>
+                            <input type="text" class="form-control" id="esName" name="sender_name" maxlength="120"
+                                   value="{% if form.sender_name %}{{ form.sender_name }}{% else %}{{ cfg.sender_name|default:'SmartSystem Portal' }}{% endif %}">
+                            <div class="form-text">What people see in their inbox, e.g. “SmartSystem Portal”.</div>
+                        </div>
+
+                        <details class="mb-3">
+                            <summary class="small text-muted">Advanced (server)</summary>
+                            <div class="row g-2 mt-1">
+                                <div class="col-7"><label class="form-label small" for="esHost">SMTP host</label>
+                                    <input type="text" class="form-control form-control-sm" id="esHost" name="host" value="{% if form.host %}{{ form.host }}{% else %}{{ cfg.host|default:'smtp.gmail.com' }}{% endif %}"></div>
+                                <div class="col-3"><label class="form-label small" for="esPort">Port</label>
+                                    <input type="number" class="form-control form-control-sm" id="esPort" name="port" value="{% if form.port %}{{ form.port }}{% else %}{{ cfg.port|default:587 }}{% endif %}"></div>
+                                <div class="col-2 d-flex align-items-end"><div class="form-check mb-1">
+                                    <input class="form-check-input" type="checkbox" id="esTls" name="use_tls" {% if cfg.use_tls or not cfg.pk %}checked{% endif %}>
+                                    <label class="form-check-label small" for="esTls">TLS</label></div></div>
+                            </div>
+                        </details>
+
+                        <div class="mb-3">
+                            <label class="form-label fw-semibold" for="esTo">Send the test e-mail to</label>
+                            <input type="email" class="form-control" id="esTo" name="test_to" value="{{ request.user.email|default:'' }}">
+                        </div>
+
+                        <div class="d-flex flex-wrap gap-2">
+                            <button type="submit" name="action" value="test" class="btn btn-success rounded-pill px-4"><i class="fas fa-paper-plane me-1"></i>Save &amp; send test</button>
+                            <button type="submit" name="action" value="save" class="btn btn-outline-primary rounded-pill px-4"><i class="fas fa-floppy-disk me-1"></i>Save only</button>
+                            {% if using_db %}
+                            <button type="submit" name="action" value="disable" formnovalidate class="btn btn-outline-danger rounded-pill px-3 ms-auto"
+                                    onclick="return confirm('Stop using this account? The server default account will be used.');"><i class="fas fa-power-off me-1"></i>Switch off</button>
+                            {% endif %}
+                        </div>
+                    </form>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-lg-5">
+            <div class="card es-card shadow-sm">
+                <div class="card-body p-4">
+                    <h5 class="fw-bold mb-3"><i class="fab fa-google me-2 text-danger"></i>How to get a Gmail App Password</h5>
+                    <div class="es-step"><span class="n">1</span><div class="small">Sign in to the Gmail account that should send the e-mails, then open <strong>myaccount.google.com → Security</strong>.</div></div>
+                    <div class="es-step"><span class="n">2</span><div class="small">Turn on <strong>2-Step Verification</strong> (App Passwords only appear after this).</div></div>
+                    <div class="es-step"><span class="n">3</span><div class="small">Open <strong>myaccount.google.com/apppasswords</strong> (or search “App passwords” in the account settings).</div></div>
+                    <div class="es-step"><span class="n">4</span><div class="small">Type a name such as <em>SmartSystem Portal</em> and press <strong>Create</strong>. Google shows a 16-letter password once.</div></div>
+                    <div class="es-step"><span class="n">5</span><div class="small">Paste the Gmail address and that password here, then press <strong>Save &amp; send test</strong>. When the test e-mail arrives, you're done.</div></div>
+                    <hr>
+                    <p class="small text-muted mb-0">
+                        Changing the account's normal password cancels its App Passwords — create a new one and save it here again.
+                        Google Workspace accounts need the admin to allow App Passwords. Gmail sends up to about 500 e-mails a day from a normal account.
+                    </p>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
