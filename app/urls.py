@@ -1,7 +1,7 @@
 
 from django.urls import path
 from . import views
-from . import task_views, settings_views
+from . import task_views, settings_views, evaluation_views
 urlpatterns = [
     path('', views.login_request, name='login'),
     path('logout/', views.logout_request, name='logout'),
@@ -62,6 +62,14 @@ urlpatterns = [
     path('tasks/<int:task_id>/status/', task_views.task_set_status, name="task_set_status"),
     path('tasks/<int:task_id>/comment/', task_views.task_comment, name="task_comment"),
     path('settings/activity-types/', settings_views.activity_types, name="activity_types"),
+    path('evaluations/', evaluation_views.evaluations_home, name="evaluations_home"),
+    path('evaluations/generate/', evaluation_views.evaluation_generate, name="evaluation_generate"),
+    path('evaluations/audience/', evaluation_views.evaluation_audience_preview, name="evaluation_audience"),
+    path('evaluations/forms/<int:pk>/', evaluation_views.evaluation_form_edit, name="evaluation_form_edit"),
+    path('evaluations/<int:pk>/', evaluation_views.evaluation_campaign, name="evaluation_campaign"),
+    path('evaluations/<int:pk>/action/', evaluation_views.evaluation_campaign_action, name="evaluation_campaign_action"),
+    path('evaluations/<int:pk>/report.pdf', evaluation_views.evaluation_report_pdf, name="evaluation_report_pdf"),
+    path('evaluate/<str:token>/', evaluation_views.evaluation_survey, name="evaluation_survey"),
     path('google/connect/', task_views.google_connect, name="google_connect"),
     path('google/callback/', task_views.google_callback, name="google_callback"),
     path('google/disconnect/', task_views.google_disconnect, name="google_disconnect"),

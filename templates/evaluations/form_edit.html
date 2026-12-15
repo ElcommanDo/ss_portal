@@ -1,0 +1,147 @@
+{% extends "base.html" %}
+{% block title %}Edit · {{ form.title }}{% endblock %}
+
+{% block content %}
+<style>
+    .ev-card { border: none; border-radius: 20px; }
+    .sec-card { border: 1px solid #e2e8f0; border-radius: 16px; overflow: hidden; }
+    .sec-head { background: #f8fafc; }
+    .q-row { border-top: 1px solid #f1f5f9; }
+    .q-row.off { opacity: .55; }
+    .w-total { border-radius: 999px; padding: .25rem .8rem; font-weight: 700; font-size: .85rem; }
+</style>
+<div class="container py-4" style="max-width: 1050px;">
+    <a href="{% url 'evaluations_home' %}" class="small text-decoration-none"><i class="fas fa-arrow-left me-1"></i>All evaluations</a>
+    <h1 class="h3 fw-bold mt-2 mb-1"><i class="fas fa-clipboard-question me-2"></i>{{ form.title }}</h1>
+    <p class="text-muted small mb-4">Changes apply to evaluations you generate from now on — rounds already sent keep the questions they were sent with.</p>
+
+    {% for message in messages %}
+    <div class="alert alert-{% if message.tags == 'error' %}danger{% else %}{{ message.tags }}{% endif %} alert-dismissible fade show shadow-sm" role="alert" style="border-radius:14px;">
+        {{ message }}<button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+    </div>
+    {% endfor %}
+
+    <div class="card ev-card shadow-sm mb-4">
+        <div class="card-body p-4">
+            <form method="post">
+                {% csrf_token %}<input type="hidden" name="action" value="form">
+                <div class="row g-3">
+                    <div class="col-md-8">
+                        <label class="form-label fw-semibold small" for="fTitle">Title</label>
+                        <input type="text" id="fTitle" name="title" value="{{ form.title }}" maxlength="200" class="form-control" required>
+                    </div>
+                    <div class="col-md-4 d-flex align-items-end">
+                        <div class="form-check form-switch mb-2">
+                            <input class="form-check-input" type="checkbox" role="switch" name="is_ready" id="fReady" {% if form.is_ready %}checked{% endif %}>
+                            <label class="form-check-label small fw-semibold" for="fReady">Ready (links can be generated)</label>
+                        </div>
+                    </div>
+                    <div class="col-12">
+                        <label class="form-label fw-semibold small" for="fInstr">Instructions shown at the top of the survey</label>
+                        <textarea id="fInstr" name="instructions" rows="2" class="form-control">{{ form.instructions }}</textarea>
+                    </div>
+                </div>
+                <button class="btn btn-primary rounded-pill px-4 mt-3"><i class="fas fa-floppy-disk me-1"></i>Save</button>
+            </form>
+        </div>
+    </div>
+
+    <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+        <h5 class="fw-bold mb-0">Rated areas &amp; questions <span class="small text-muted fw-normal">(1–5 or N/O)</span></h5>
+        <span class="w-total {% if weight_total == 100 %}bg-success-subtle text-success{% else %}bg-warning-subtle text-warning-emphasis{% endif %}">
+            Weights total {{ weight_total|floatformat:"-2" }}%{% if weight_total != 100 %} — should be 100%{% endif %}
+        </span>
+    </div>
+
+    {% for s in sections %}
+    <div class="sec-card mb-3 bg-white shadow-sm">
+        <div class="sec-head p-3">
+            <form method="post" class="row g-2 align-items-center">
+                {% csrf_token %}<input type="hidden" name="id" value="{{ s.id }}">
+                <div class="col-md-1 col-3"><input type="number" name="order" value="{{ s.order }}" min="0" class="form-control form-control-sm" aria-label="Order" title="Order"></div>
+                <div class="col-md-7 col-9"><input type="text" name="title" value="{{ s.title }}" maxlength="200" class="form-control form-control-sm fw-semibold" aria-label="Area title" required></div>
+                <div class="col-md-2 col-6"><div class="input-group input-group-sm"><input type="number" name="weight" value="{{ s.weight|floatformat:'-2' }}" min="0" max="100" step="0.01" class="form-control" aria-label="Weight"><span class="input-group-text">%</span></div></div>
+                <div class="col-md-2 col-6 text-end text-nowrap">
+                    <button name="action" value="save_section" class="btn btn-sm btn-outline-primary" title="Save area"><i class="fas fa-floppy-disk"></i></button>
+                    <button name="action" value="delete_section" class="btn btn-sm btn-outline-danger" title="Delete area" onclick="return confirm('Delete this area and all its questions?');"><i class="fas fa-trash"></i></button>
+                </div>
+            </form>
+        </div>
+        {% for q in s.questions.all %}
+        <div class="q-row p-2 px-3 {% if not q.is_active %}off{% endif %}">
+            <form method="post" class="row g-2 align-items-center">
+                {% csrf_token %}<input type="hidden" name="id" value="{{ q.id }}">
+                <div class="col-md-1 col-3"><input type="number" name="order" value="{{ q.order }}" min="0" class="form-control form-control-sm" aria-label="Order"></div>
+                <div class="col-md-6 col-9"><textarea name="text" rows="1" class="form-control form-control-sm" aria-label="Question" required>{{ q.text }}</textarea></div>
+                <div class="col-md-2 col-6">
+                    <select name="section" class="form-select form-select-sm" aria-label="Area">
+                        {% for s2 in sections %}<option value="{{ s2.id }}" {% if s2.id == s.id %}selected{% endif %}>{{ s2.title|truncatechars:22 }}</option>{% endfor %}
+                    </select>
+                </div>
+                <div class="col-md-1 col-3">
+                    <div class="form-check form-switch mb-0" title="Shown in new evaluations">
+                        <input class="form-check-input" type="checkbox" role="switch" name="is_active" id="qa{{ q.id }}" {% if q.is_active %}checked{% endif %}>
+                        <label class="form-check-label small" for="qa{{ q.id }}">On</label>
+                    </div>
+                </div>
+                <div class="col-md-2 col-3 text-end text-nowrap">
+                    <button name="action" value="save_question" class="btn btn-sm btn-outline-primary" title="Save"><i class="fas fa-floppy-disk"></i></button>
+                    <button name="action" value="delete_question" class="btn btn-sm btn-outline-danger" title="Delete" onclick="return confirm('Delete this question?');"><i class="fas fa-trash"></i></button>
+                </div>
+            </form>
+        </div>
+        {% endfor %}
+        <div class="q-row p-2 px-3 bg-light">
+            <form method="post" class="d-flex gap-2">
+                {% csrf_token %}<input type="hidden" name="action" value="add_question"><input type="hidden" name="kind" value="rating"><input type="hidden" name="section" value="{{ s.id }}">
+                <input type="text" name="text" class="form-control form-control-sm" placeholder="Add a statement to “{{ s.title }}”…" aria-label="New question" required>
+                <button class="btn btn-sm btn-primary text-nowrap"><i class="fas fa-plus me-1"></i>Add</button>
+            </form>
+        </div>
+    </div>
+    {% empty %}
+    <div class="text-center text-muted py-4">No areas yet — add the first one below.</div>
+    {% endfor %}
+
+    <div class="card ev-card shadow-sm mb-5">
+        <div class="card-body p-3">
+            <form method="post" class="row g-2 align-items-center">
+                {% csrf_token %}<input type="hidden" name="action" value="add_section">
+                <div class="col-md-8"><input type="text" name="title" class="form-control" placeholder="New area, e.g. Leadership" aria-label="New area title" required></div>
+                <div class="col-md-2"><div class="input-group"><input type="number" name="weight" min="0" max="100" step="0.01" class="form-control" placeholder="Weight" aria-label="New area weight" required><span class="input-group-text">%</span></div></div>
+                <div class="col-md-2"><button class="btn btn-dark w-100"><i class="fas fa-plus me-1"></i>Add area</button></div>
+            </form>
+        </div>
+    </div>
+
+    <h5 class="fw-bold mb-3">Open questions <span class="small text-muted fw-normal">(free text, not scored)</span></h5>
+    <div class="sec-card bg-white shadow-sm mb-5">
+        {% for q in open_questions %}
+        <div class="q-row p-2 px-3 {% if not q.is_active %}off{% endif %}">
+            <form method="post" class="row g-2 align-items-center">
+                {% csrf_token %}<input type="hidden" name="id" value="{{ q.id }}">
+                <div class="col-md-1 col-3"><input type="number" name="order" value="{{ q.order }}" min="0" class="form-control form-control-sm" aria-label="Order"></div>
+                <div class="col-md-8 col-9"><textarea name="text" rows="1" class="form-control form-control-sm" aria-label="Question" required>{{ q.text }}</textarea></div>
+                <div class="col-md-1 col-6">
+                    <div class="form-check form-switch mb-0">
+                        <input class="form-check-input" type="checkbox" role="switch" name="is_active" id="qa{{ q.id }}" {% if q.is_active %}checked{% endif %}>
+                        <label class="form-check-label small" for="qa{{ q.id }}">On</label>
+                    </div>
+                </div>
+                <div class="col-md-2 col-6 text-end text-nowrap">
+                    <button name="action" value="save_question" class="btn btn-sm btn-outline-primary" title="Save"><i class="fas fa-floppy-disk"></i></button>
+                    <button name="action" value="delete_question" class="btn btn-sm btn-outline-danger" title="Delete" onclick="return confirm('Delete this question?');"><i class="fas fa-trash"></i></button>
+                </div>
+            </form>
+        </div>
+        {% endfor %}
+        <div class="q-row p-2 px-3 bg-light">
+            <form method="post" class="d-flex gap-2">
+                {% csrf_token %}<input type="hidden" name="action" value="add_question"><input type="hidden" name="kind" value="text">
+                <input type="text" name="text" class="form-control form-control-sm" placeholder="Add an open question…" aria-label="New open question" required>
+                <button class="btn btn-sm btn-primary text-nowrap"><i class="fas fa-plus me-1"></i>Add</button>
+            </form>
+        </div>
+    </div>
+</div>
+{% endblock %}

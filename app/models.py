@@ -547,3 +547,113 @@ class KPIFeedback(models.Model):
     class Meta:
         ordering = ['-date']
 
+
+
+# ---------------------------------------------------------------------------
+# Evaluations (anonymous surveys, e.g. the teams evaluating a project manager)
+# ---------------------------------------------------------------------------
+class EvaluationForm(models.Model):
+    """A questionnaire. Admins edit its sections and questions at any time."""
+
+    KIND_CHOICES = [
+        ('pm_by_team', 'Project Manager — evaluated by the teams'),
+        ('pm_to_resource', 'Resource — evaluated by the project manager'),
+    ]
+    kind = models.CharField(max_length=30, choices=KIND_CHOICES, unique=True)
+    title = models.CharField(max_length=200)
+    instructions = models.TextField(blank=True, default='')
+    is_ready = models.BooleanField(default=True, help_text="Links can only be generated for a ready form")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return self.title
+
+
+class EvaluationSection(models.Model):
+    """An area of the form (e.g. "Job knowledge") with its share of the final score."""
+
+    form = models.ForeignKey(EvaluationForm, on_delete=models.CASCADE, related_name="sections")
+    title = models.CharField(max_length=200)
+    weight = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal('20.00'),
+                                 help_text="Percent of the final score; split evenly between its questions")
+    order = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ['order', 'pk']
+
+    def __str__(self):
+        return self.title
+
+
+class EvaluationQuestion(models.Model):
+    """A 1–5 rating statement (inside a section) or an open text question."""
+
+    KIND_CHOICES = [('rating', 'Rating 1–5'), ('text', 'Open answer')]
+    form = models.ForeignKey(EvaluationForm, on_delete=models.CASCADE, related_name="questions")
+    section = models.ForeignKey(EvaluationSection, on_delete=models.CASCADE, null=True, blank=True,
+                                related_name="questions")
+    kind = models.CharField(max_length=10, choices=KIND_CHOICES, default='rating')
+    text = models.TextField()
+    order = models.PositiveIntegerField(default=0)
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ['order', 'pk']
+
+    def __str__(self):
+        return self.text[:80]
+
+
+class EvaluationCampaign(models.Model):
+    """
+    One round of evaluating one person (e.g. a PM for Q4). The questions are
+    copied into `snapshot` when the links are generated, so editing the form
+    later never changes an evaluation that was already sent.
+    """
+
+    form = models.ForeignKey(EvaluationForm, on_delete=models.PROTECT, related_name="campaigns")
+    subject = models.ForeignKey(CustomUser, on_delete=models.PROTECT, related_name="evaluations_received",
+                                verbose_name="Evaluated person")
+    period = models.CharField(max_length=60, help_text="e.g. Q4 2026")
+    teams = models.ManyToManyField(Team, blank=True, related_name="+")
+    snapshot = models.JSONField(default=dict)
+    closes_on = models.DateField(null=True, blank=True)
+    is_open = models.BooleanField(default=True)
+    is_test = models.BooleanField(default=False, help_text="Sent only to chosen testers, not to the teams.")
+    created_by = models.ForeignKey(CustomUser, on_delete=models.SET_NULL, null=True, related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"{'[TEST] ' if self.is_test else ''}{self.form.title} — {self.subject.full_name} ({self.period})"
+
+
+class EvaluationInvite(models.Model):
+    """
+    A personal link sent to one evaluator. It only records *whether* they
+    answered (to stop double answers) — never which response is theirs.
+    """
+
+    campaign = models.ForeignKey(EvaluationCampaign, on_delete=models.CASCADE, related_name="invites")
+    user = models.ForeignKey(CustomUser, on_delete=models.CASCADE, related_name="evaluation_invites")
+    token = models.CharField(max_length=64, unique=True)
+    is_leader = models.BooleanField(default=False)
+    submitted = models.BooleanField(default=False)
+    reminded_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        unique_together = [('campaign', 'user')]
+
+
+class EvaluationResponse(models.Model):
+    """An anonymous set of answers: no user, no invite, only the day and leader/member."""
+
+    GROUP_CHOICES = [('leader', 'Team leader'), ('member', 'Team member')]
+    campaign = models.ForeignKey(EvaluationCampaign, on_delete=models.CASCADE, related_name="responses")
+    respondent_group = models.CharField(max_length=10, choices=GROUP_CHOICES, default='member')
+    answers = models.JSONField(default=dict, help_text='{question_id: {"score": 1-5 or null, "comment": ""}}')
+    open_answers = models.JSONField(default=dict, help_text='{question_id: "text"}')
+    score_percent = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True)
+    submitted_on = models.DateField(auto_now_add=True)

@@ -1,0 +1,142 @@
+{% extends "base.html" %}
+{% block title %}Evaluation · {{ campaign.subject.full_name }}{% endblock %}
+
+{% block content %}
+<style>
+    .ev-card { border: none; border-radius: 20px; }
+    .kpi-label { font-size: .7rem; font-weight: 800; letter-spacing: .6px; text-transform: uppercase; color: #94a3b8; }
+    .kpi-value { font-size: 2rem; font-weight: 800; line-height: 1.1; }
+    .bar { height: 10px; border-radius: 999px; background: #e2e8f0; overflow: hidden; }
+    .bar > span { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, #3b82f6, #6366f1); }
+    .dist { display: flex; height: 8px; border-radius: 999px; overflow: hidden; background: #f1f5f9; min-width: 120px; }
+    .dist span { display: block; height: 100%; }
+    .d1 { background: #ef4444; } .d2 { background: #f97316; } .d3 { background: #eab308; } .d4 { background: #22c55e; } .d5 { background: #15803d; }
+    .quote { border-left: 3px solid #c7d2fe; padding: .35rem .75rem; background: #f8fafc; border-radius: 0 10px 10px 0; margin-bottom: .45rem; font-size: .9rem; white-space: pre-wrap; }
+</style>
+<div class="container-fluid py-4" style="max-width: 1250px;">
+    <a href="{% url 'evaluations_home' %}" class="small text-decoration-none"><i class="fas fa-arrow-left me-1"></i>All evaluations</a>
+    <div class="d-flex justify-content-between align-items-start flex-wrap gap-3 mt-2 mb-4">
+        <div>
+            <h1 class="h3 fw-bold mb-1">{{ campaign.subject.full_name }} <span class="text-muted fw-normal fs-5">· {{ campaign.period }}</span>{% if campaign.is_test %} <span class="badge text-bg-warning fs-6 align-middle">TEST</span>{% endif %}</h1>
+            <div class="text-muted small">{{ campaign.snapshot.title }} · sent {{ campaign.created_at|date:"Y-m-d" }}{% if campaign.created_by %} by {{ campaign.created_by.full_name }}{% endif %}{% if campaign.closes_on %} · closes {{ campaign.closes_on|date:"Y-m-d" }}{% endif %}
+                · {% if campaign.is_open %}<span class="text-success fw-semibold">Open</span>{% else %}<span class="fw-semibold">Closed</span>{% endif %}</div>
+        </div>
+        <div class="d-flex flex-wrap gap-2">
+            {% if r.answered %}<a href="{% url 'evaluation_report_pdf' campaign.id %}" class="btn btn-danger rounded-pill px-4"><i class="fas fa-file-pdf me-1"></i>Generate report</a>{% endif %}
+            <form method="post" action="{% url 'evaluation_campaign_action' campaign.id %}" class="d-flex gap-2">
+                {% csrf_token %}
+                {% if campaign.is_open %}
+                    {% if pending %}<button name="action" value="remind" class="btn btn-outline-primary rounded-pill" onclick="return confirm('Send a reminder to the {{ pending }} people who have not answered?');"><i class="fas fa-bell me-1"></i>Remind {{ pending }}</button>{% endif %}
+                    <button name="action" value="close" class="btn btn-outline-secondary rounded-pill"><i class="fas fa-lock me-1"></i>Close</button>
+                {% else %}
+                    <button name="action" value="reopen" class="btn btn-outline-success rounded-pill"><i class="fas fa-lock-open me-1"></i>Reopen</button>
+                {% endif %}
+                {% if not r.answered or campaign.is_test %}<button name="action" value="delete" class="btn btn-outline-danger rounded-pill" onclick="return confirm('Delete this evaluation round and its links?');"><i class="fas fa-trash"></i></button>{% endif %}
+            </form>
+        </div>
+    </div>
+
+    {% for message in messages %}
+    <div class="alert alert-{% if message.tags == 'error' %}danger{% else %}{{ message.tags }}{% endif %} alert-dismissible fade show shadow-sm" role="alert" style="border-radius:14px;">
+        {{ message }}<button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+    </div>
+    {% endfor %}
+
+    <div class="row g-3 mb-4">
+        <div class="col-md-4"><div class="card ev-card shadow-sm h-100"><div class="card-body">
+            <div class="kpi-label">Final score</div>
+            <div class="kpi-value {% if r.final is None %}text-muted{% elif r.final >= 70 %}text-success{% elif r.final >= 50 %}text-primary{% else %}text-danger{% endif %}">{% if r.final is not None %}{{ r.final }}%{% else %}—{% endif %}</div>
+            <div class="small fw-semibold">{{ r.final_label }}</div>
+        </div></div></div>
+        <div class="col-md-4"><div class="card ev-card shadow-sm h-100"><div class="card-body">
+            <div class="kpi-label">Answers</div>
+            <div class="kpi-value">{{ r.answered }} <span class="fs-6 text-muted fw-semibold">of {{ r.invited }}</span></div>
+            <div class="bar mt-2"><span style="width: {{ r.response_rate }}%"></span></div>
+            <div class="small text-muted mt-1">{{ r.response_rate }}% response rate</div>
+        </div></div></div>
+        <div class="col-md-4"><div class="card ev-card shadow-sm h-100"><div class="card-body">
+            <div class="kpi-label">By group</div>
+            {% for g in r.by_group %}
+            <div class="d-flex justify-content-between small py-1 border-bottom">
+                <span>{{ g.label }}s <span class="text-muted">({{ g.count }})</span></span>
+                <strong>{% if g.percent is not None %}{{ g.percent }}%{% elif g.hidden %}<span class="text-muted fw-normal" title="Hidden to protect anonymity">hidden (&lt;3)</span>{% else %}—{% endif %}</strong>
+            </div>
+            {% endfor %}
+        </div></div></div>
+    </div>
+
+    {% if r.few_answers %}
+    <div class="alert alert-warning small" style="border-radius:14px;"><i class="fas fa-user-secret me-1"></i>Fewer than 3 people have answered — comments may make it easy to guess who wrote them. Consider waiting for more answers before sharing.</div>
+    {% endif %}
+
+    {% if r.answered %}
+    <div class="card ev-card shadow-sm mb-4">
+        <div class="card-body p-4">
+            <h5 class="fw-bold mb-3"><i class="fas fa-layer-group me-2 text-primary"></i>Score by area</h5>
+            {% for s in r.sections %}
+            <div class="mb-3">
+                <div class="d-flex justify-content-between small mb-1">
+                    <span class="fw-semibold">{{ s.title }} <span class="text-muted fw-normal">· weight {{ s.weight|floatformat:"-2" }}%</span></span>
+                    <span>{% if s.percent is not None %}<strong>{{ s.percent }}%</strong> <span class="text-muted">({{ s.avg }}/5)</span>{% else %}<span class="text-muted">not observed</span>{% endif %}</span>
+                </div>
+                <div class="bar"><span style="width: {{ s.percent|default:0 }}%"></span></div>
+            </div>
+            {% endfor %}
+        </div>
+    </div>
+
+    <div class="card ev-card shadow-sm mb-4" style="overflow:hidden;">
+        <div class="card-header bg-white border-0 py-3 d-flex flex-wrap align-items-center gap-3">
+            <h5 class="fw-bold mb-0"><i class="fas fa-list-ol me-2 text-primary"></i>Every question</h5>
+            <span class="small text-muted ms-auto">
+                {% for k, label in score_labels.items %}<span class="d-inline-block rounded-circle d{{ k }} me-1" style="width:9px;height:9px;"></span>{{ k }} {{ label }}{% if not forloop.last %} &nbsp; {% endif %}{% endfor %}
+            </span>
+        </div>
+        <div class="table-responsive">
+            <table class="table align-middle mb-0">
+                <thead class="table-light"><tr><th class="ps-4">Statement</th><th>Average</th><th>Score</th><th>Answers</th><th>N/O</th><th style="min-width:150px;">Spread</th></tr></thead>
+                <tbody>
+                {% for s in r.sections %}
+                    <tr class="table-light"><td colspan="6" class="ps-4 fw-bold small text-uppercase text-muted">{{ s.title }}</td></tr>
+                    {% for q in s.questions %}
+                    <tr>
+                        <td class="ps-4 small">{{ q.text }}
+                            {% if q.comments %}
+                            <details class="mt-1"><summary class="small text-primary" style="cursor:pointer;">{{ q.comments|length }} comment{{ q.comments|length|pluralize }}</summary>
+                                {% for c in q.comments %}<div class="quote mt-1">{{ c }}</div>{% endfor %}
+                            </details>
+                            {% endif %}
+                        </td>
+                        <td class="fw-bold">{% if q.avg is not None %}{{ q.avg }}{% else %}—{% endif %}</td>
+                        <td>{% if q.percent is not None %}{{ q.percent }}%{% else %}—{% endif %}</td>
+                        <td class="small">{{ q.count }}</td>
+                        <td class="small text-muted">{{ q.not_observed }}</td>
+                        <td><div class="dist" title="{% for k, n, pct in q.dist %}{{ k }}: {{ n }}{% if not forloop.last %} · {% endif %}{% endfor %}">{% for k, n, pct in q.dist %}{% if n %}<span class="d{{ k }}" style="width: {{ pct }}%"></span>{% endif %}{% endfor %}</div></td>
+                    </tr>
+                    {% endfor %}
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    {% if r.open_questions %}
+    <div class="card ev-card shadow-sm mb-4">
+        <div class="card-body p-4">
+            <h5 class="fw-bold mb-3"><i class="fas fa-comment-dots me-2 text-primary"></i>Open answers</h5>
+            {% for q in r.open_questions %}
+            <div class="mb-4">
+                <div class="fw-semibold mb-2">{{ q.text }}</div>
+                {% for a in q.answers %}<div class="quote">{{ a }}</div>{% empty %}<div class="small text-muted">No answers.</div>{% endfor %}
+            </div>
+            {% endfor %}
+        </div>
+    </div>
+    {% endif %}
+    {% else %}
+    <div class="card ev-card shadow-sm"><div class="card-body text-center text-muted py-5">
+        <i class="fas fa-hourglass-half fa-2x d-block mb-2"></i>No answers yet. The {{ r.invited }} people received their link by notification and e-mail.
+    </div></div>
+    {% endif %}
+</div>
+{% endblock %}

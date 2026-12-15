@@ -1,0 +1,6 @@
+{% if no_subject %}<span class="text-muted">Choose a person to see who will receive it.</span>
+{% elif not people %}<span class="text-danger">Nobody to send to — tick at least one team.</span>
+{% else %}
+<div class="fw-semibold mb-1">{{ people|length }} will receive it:</div>
+{% for u, is_leader in people %}<span class="badge rounded-pill {% if is_leader %}bg-primary-subtle text-primary{% else %}bg-light text-dark border{% endif %} me-1 mb-1">{{ u.full_name|default:u.username }}{% if is_leader %} · leader{% endif %}{% if not u.email %} · <span class="text-danger" title="No e-mail address — in-app notification only">no e-mail</span>{% endif %}</span>{% endfor %}
+{% endif %}

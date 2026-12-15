@@ -108,3 +108,14 @@ class TaskCommentAdmin(admin.ModelAdmin):
     search_fields = ("body", "task__title")
     raw_id_fields = ("task", "author")
     filter_horizontal = ("mentions",)
+
+
+@admin.register(models.EvaluationForm)
+class EvaluationFormAdmin(admin.ModelAdmin):
+    list_display = ("title", "kind", "is_ready", "updated_at")
+
+
+@admin.register(models.EvaluationCampaign)
+class EvaluationCampaignAdmin(admin.ModelAdmin):
+    list_display = ("subject", "period", "form", "is_open", "created_at")
+    exclude = ("snapshot",)

@@ -39,3 +39,9 @@ def sort_th(context, section, column, label, current, extra_class=""):
     return format_html(
         '<th class="sortable {}{}" aria-sort="{}"><a href="?{}#sec-{}" title="Sort by {}">{} <i class="fas {} sort-icon"></i></a></th>',
         extra_class, " sorted" if active else "", aria, params.urlencode(), section, label, label, icon)
+
+
+@register.filter
+def spaced(value):
+    """Maximo_Technical -> Maximo Technical."""
+    return str(value or "").replace("_", " ")

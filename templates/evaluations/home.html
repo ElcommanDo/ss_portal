@@ -1,0 +1,178 @@
+{% extends "base.html" %}
+{% load task_tags %}{% block title %}Evaluations{% endblock %}
+
+{% block content %}
+<style>
+    .ev-card { border: none; border-radius: 20px; }
+    .ev-form-card { border: 1px solid #e2e8f0; border-radius: 16px; }
+    .ev-score { font-weight: 800; font-size: 1.05rem; }
+    .ev-pill { border-radius: 999px; padding: .2rem .65rem; font-size: .75rem; font-weight: 700; }
+    .team-check { border: 1px solid #e2e8f0; border-radius: 12px; padding: .45rem .75rem .45rem 2.2rem; }
+    .team-check:has(input:checked) { border-color: #93c5fd; background: #eff6ff; }
+    .test-switch { border: 1px dashed #f59e0b; background: #fffbeb; border-radius: 12px; }
+    .tester-list { max-height: 170px; overflow-y: auto; background: #fff; border: 1px solid #fde68a; border-radius: 10px; padding: .4rem .6rem .4rem 2rem; }
+    .ev-test { background: #fef3c7; color: #92400e; }
+    .audience-box { max-height: 240px; overflow-y: auto; border: 1px dashed #cbd5e1; border-radius: 12px; }
+</style>
+<div class="container-fluid py-4" style="max-width: 1250px;">
+    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-1">
+        <h1 class="h2 fw-bold mb-0"><i class="fas fa-star-half-stroke me-2"></i>Evaluations</h1>
+    </div>
+    <p class="text-muted mb-4">Anonymous evaluations. Generate a round for a person, the chosen teams get their personal link by notification and e-mail, and the results stay here.</p>
+
+    {% for message in messages %}
+    <div class="alert alert-{% if message.tags == 'error' %}danger{% else %}{{ message.tags }}{% endif %} alert-dismissible fade show shadow-sm" role="alert" style="border-radius:14px;">
+        {{ message }}<button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+    </div>
+    {% endfor %}
+
+    <div class="row g-4">
+        <div class="col-lg-5">
+            {% with pm_form=forms.0 %}
+            <div class="card ev-card shadow-sm mb-4">
+                <div class="card-body p-4">
+                    <h5 class="fw-bold mb-3"><i class="fas fa-link me-2 text-primary"></i>Generate evaluation links</h5>
+                    <form method="post" action="{% url 'evaluation_generate' %}" id="genForm"
+                          onsubmit="return confirm(this.test_run.checked ? 'Send a TEST evaluation to the ticked testers only?' : 'Send the evaluation now? Everyone in the list gets a notification and an e-mail.');">
+                        {% csrf_token %}
+                        <label class="form-label fw-semibold small" for="genForm_form">Evaluation</label>
+                        <select name="form" id="genForm_form" class="form-select mb-3">
+                            {% for f in forms %}
+                            <option value="{{ f.id }}" {% if not f.is_ready %}disabled{% endif %}>{{ f.title }}{% if not f.is_ready %} — not ready yet{% endif %}</option>
+                            {% endfor %}
+                        </select>
+                        <label class="form-label fw-semibold small" for="genSubject">Person to evaluate</label>
+                        <select name="subject" id="genSubject" class="form-select mb-3" required>
+                            <option value="">Choose…</option>
+                            {% if pms %}<optgroup label="PMO">{% for u in pms %}<option value="{{ u.id }}">{{ u.full_name }}</option>{% endfor %}</optgroup>{% endif %}
+                            <optgroup label="Others">{% for u in others %}<option value="{{ u.id }}">{{ u.full_name }}</option>{% endfor %}</optgroup>
+                        </select>
+                        <div class="row g-2 mb-3">
+                            <div class="col-6">
+                                <label class="form-label fw-semibold small" for="genPeriod">Period</label>
+                                <input type="text" name="period" id="genPeriod" class="form-control" value="{{ default_period }}" maxlength="60" required>
+                            </div>
+                            <div class="col-6">
+                                <label class="form-label fw-semibold small" for="genCloses">Closes on <span class="text-muted fw-normal">(optional)</span></label>
+                                <input type="date" name="closes_on" id="genCloses" class="form-control">
+                            </div>
+                        </div>
+                        <div class="test-switch p-2 px-3 mb-3">
+                            <div class="form-check form-switch mb-0">
+                                <input class="form-check-input" type="checkbox" role="switch" name="test_run" value="1" id="testRun">
+                                <label class="form-check-label small fw-semibold" for="testRun"><i class="fas fa-flask me-1"></i>Test run — send only to the testers I pick</label>
+                            </div>
+                            <div id="testerBox" class="mt-2" hidden>
+                                <div class="small text-muted mb-1">The teams receive nothing. The round is marked TEST and can be deleted afterwards.</div>
+                                <div class="tester-list">
+                                    {% for u in testers %}
+                                    <div class="form-check">
+                                        <input class="form-check-input" type="checkbox" name="testers" value="{{ u.id }}" id="tester{{ u.id }}" {% if u.id in default_tester_ids %}checked{% endif %}>
+                                        <label class="form-check-label small" for="tester{{ u.id }}">{{ u.full_name|default:u.username }} <span class="text-muted">· {{ u.email }}</span></label>
+                                    </div>
+                                    {% endfor %}
+                                </div>
+                            </div>
+                        </div>
+                        <div id="teamPart">
+                        <div class="form-label fw-semibold small">Send to the members and leaders of</div>
+                        <div class="row g-2 mb-2">
+                            {% for t in teams %}
+                            <div class="col-6">
+                                <div class="form-check team-check">
+                                    <input class="form-check-input team-box" type="checkbox" name="teams" value="{{ t.id }}" id="team{{ t.id }}" {% if t.id in default_team_ids %}checked{% endif %}>
+                                    <label class="form-check-label small" for="team{{ t.id }}">{{ t.title|spaced }}</label>
+                                </div>
+                            </div>
+                            {% endfor %}
+                        </div>
+                        <div class="small text-muted mb-2"><i class="fas fa-user-shield me-1"></i>The evaluated person and the CEO never receive it.</div>
+                        <div class="audience-box p-2 mb-3 small" id="audienceBox"><span class="text-muted">Choose a person to see who will receive it.</span></div>
+                        </div>
+                        <button class="btn btn-primary rounded-pill w-100" id="genBtn"><i class="fas fa-paper-plane me-1"></i>Generate links &amp; send</button>
+                    </form>
+                </div>
+            </div>
+            {% endwith %}
+
+            <div class="card ev-card shadow-sm">
+                <div class="card-body p-4">
+                    <h5 class="fw-bold mb-3"><i class="fas fa-clipboard-question me-2 text-primary"></i>Questionnaires</h5>
+                    {% for f in forms %}
+                    <div class="ev-form-card p-3 mb-2 d-flex justify-content-between align-items-center gap-2">
+                        <div>
+                            <div class="fw-semibold">{{ f.title }}</div>
+                            <div class="small text-muted">{{ f.rating_count }} rated question{{ f.rating_count|pluralize }} · {{ f.open_count }} open · weights {{ f.weight_total|floatformat:"-2" }}%</div>
+                            {% if not f.is_ready %}<span class="ev-pill bg-warning-subtle text-warning-emphasis">Not ready — questions still to be added</span>{% endif %}
+                        </div>
+                        <a href="{% url 'evaluation_form_edit' f.id %}" class="btn btn-sm btn-outline-primary rounded-pill text-nowrap"><i class="fas fa-pen me-1"></i>Edit questions</a>
+                    </div>
+                    {% endfor %}
+                </div>
+            </div>
+        </div>
+
+        <div class="col-lg-7">
+            <div class="card ev-card shadow-sm" style="overflow:hidden;">
+                <div class="card-header bg-white border-0 py-3"><h5 class="fw-bold mb-0"><i class="fas fa-chart-simple me-2 text-primary"></i>Evaluation rounds &amp; results</h5></div>
+                <div class="table-responsive">
+                    <table class="table align-middle mb-0">
+                        <thead class="table-light">
+                            <tr><th class="ps-4">Person</th><th>Period</th><th>Answers</th><th>Final score</th><th class="text-end pe-4"></th></tr>
+                        </thead>
+                        <tbody>
+                            {% for c, s in rows %}
+                            <tr>
+                                <td class="ps-4">
+                                    <div class="fw-semibold">{{ c.subject.full_name }}{% if c.is_test %} <span class="ev-pill ev-test">TEST</span>{% endif %}</div>
+                                    <div class="small text-muted">{{ c.form.title }}</div>
+                                </td>
+                                <td class="small">{{ c.period }}<div class="text-muted">{% if c.is_open %}<span class="text-success">● Open</span>{% else %}Closed{% endif %}</div></td>
+                                <td class="small"><strong>{{ s.answered }}</strong> / {{ s.invited }}</td>
+                                <td>
+                                    {% if s.final is not None %}
+                                    <div class="ev-score {% if s.final >= 70 %}text-success{% elif s.final >= 50 %}text-primary{% else %}text-danger{% endif %}">{{ s.final }}%</div>
+                                    <div class="small text-muted">{{ s.label }}</div>
+                                    {% else %}<span class="small text-muted">No answers yet</span>{% endif %}
+                                </td>
+                                <td class="text-end pe-4 text-nowrap">
+                                    <a href="{% url 'evaluation_campaign' c.id %}" class="btn btn-sm btn-light" title="Results"><i class="fas fa-arrow-right"></i></a>
+                                    {% if s.answered %}<a href="{% url 'evaluation_report_pdf' c.id %}" class="btn btn-sm btn-outline-danger" title="Download PDF report"><i class="fas fa-file-pdf"></i></a>{% endif %}
+                                </td>
+                            </tr>
+                            {% empty %}
+                            <tr><td colspan="5" class="text-center text-muted py-5"><i class="far fa-clipboard fa-2x d-block mb-2"></i>No evaluations yet. Generate the first one on the left.</td></tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+<script>
+(function () {
+    const form = document.getElementById("genForm"), box = document.getElementById("audienceBox");
+    const url = "{% url 'evaluation_audience' %}";
+    function refresh() {
+        const p = new URLSearchParams();
+        p.set("subject", form.subject.value);
+        form.querySelectorAll(".team-box:checked").forEach(c => p.append("teams", c.value));
+        fetch(url + "?" + p.toString(), {credentials: "same-origin"}).then(r => r.text()).then(h => box.innerHTML = h);
+    }
+    const test = document.getElementById("testRun"), testerBox = document.getElementById("testerBox"),
+          teamPart = document.getElementById("teamPart"), btn = document.getElementById("genBtn");
+    function toggleTest() {
+        testerBox.hidden = !test.checked;
+        teamPart.hidden = test.checked;
+        btn.innerHTML = test.checked ? '<i class="fas fa-flask me-1"></i>Send test to the testers'
+                                     : '<i class="fas fa-paper-plane me-1"></i>Generate links &amp; send';
+        btn.classList.toggle("btn-warning", test.checked);
+        btn.classList.toggle("btn-primary", !test.checked);
+    }
+    test.addEventListener("change", toggleTest);
+    form.subject.addEventListener("change", refresh);
+    form.querySelectorAll(".team-box").forEach(c => c.addEventListener("change", refresh));
+})();
+</script>
+{% endblock %}

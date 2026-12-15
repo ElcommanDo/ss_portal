@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Evaluation report — {{ campaign.subject.full_name }} — {{ campaign.period }}</title>
+<style>
+    @page {
+        size: A4;
+        margin: 22mm 16mm 20mm 16mm;
+        @top-left { content: element(pageHeader); }
+        @bottom-left { content: "Smart System · Confidential — anonymous evaluation"; font-family: "Segoe UI", "Helvetica Neue", Arial, sans-serif; font-size: 8pt; color: #94a3b8; }
+        @bottom-right { content: "Page " counter(page) " of " counter(pages); font-family: "Segoe UI", "Helvetica Neue", Arial, sans-serif; font-size: 8pt; color: #94a3b8; }
+    }
+    @page :first { @top-left { content: none; } }
+    * { box-sizing: border-box; }
+    body { font-family: "Segoe UI", "Helvetica Neue", Arial, sans-serif; font-size: 9.5pt; color: #0f172a; margin: 0; }
+    .page-header { position: running(pageHeader); font-size: 8pt; color: #64748b; }
+    .page-header img { height: 14px; vertical-align: middle; margin-right: 6px; }
+
+    .cover { border-radius: 14px; background: #0f172a; color: #fff; padding: 22px 24px; margin-bottom: 18px; }
+    .cover-top { display: flex; justify-content: space-between; align-items: center; }
+    .cover .logo { height: 42px; background: #fff; border-radius: 8px; padding: 4px 8px; }
+    .cover .doc { font-size: 8pt; letter-spacing: 1.5px; text-transform: uppercase; color: #93c5fd; text-align: right; }
+    .cover h1 { font-size: 21pt; margin: 18px 0 2px; }
+    .cover .sub { color: #cbd5e1; font-size: 10pt; }
+
+    .kpis { display: flex; gap: 10px; margin-bottom: 16px; }
+    .kpi { flex: 1; border: 1px solid #e2e8f0; border-radius: 12px; padding: 12px 14px; }
+    .kpi .l { font-size: 7pt; font-weight: 700; letter-spacing: .8px; text-transform: uppercase; color: #94a3b8; }
+    .kpi .v { font-size: 20pt; font-weight: 800; line-height: 1.15; }
+    .kpi .s { font-size: 8.5pt; color: #475569; }
+    .good { color: #15803d; } .ok { color: #1d4ed8; } .bad { color: #b91c1c; }
+
+    h2 { font-size: 12pt; margin: 18px 0 8px; padding-bottom: 5px; border-bottom: 2px solid #e2e8f0; }
+    .bar { height: 8px; border-radius: 99px; background: #e2e8f0; overflow: hidden; }
+    .bar span { display: block; height: 100%; background: #2563eb; border-radius: 99px; }
+    table { width: 100%; border-collapse: collapse; }
+    th { text-align: left; font-size: 7.5pt; text-transform: uppercase; letter-spacing: .5px; color: #64748b; background: #f8fafc; padding: 6px 8px; border-bottom: 1px solid #e2e8f0; }
+    td { padding: 6px 8px; border-bottom: 1px solid #f1f5f9; vertical-align: top; }
+    tr { page-break-inside: avoid; }
+    .num { text-align: right; white-space: nowrap; }
+    .sec-row td { background: #eff6ff; font-weight: 700; color: #1e3a8a; font-size: 8.5pt; text-transform: uppercase; letter-spacing: .4px; }
+    .dist { display: flex; height: 7px; border-radius: 99px; overflow: hidden; background: #f1f5f9; width: 64px; }
+    .dist span { display: block; height: 100%; }
+    .d1 { background: #ef4444; } .d2 { background: #f97316; } .d3 { background: #eab308; } .d4 { background: #22c55e; } .d5 { background: #15803d; }
+    .legend span { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin: 0 3px 0 8px; }
+    .cols { display: flex; gap: 12px; }
+    .col { flex: 1; border: 1px solid #e2e8f0; border-radius: 12px; padding: 10px 12px; }
+    .col h3 { font-size: 9pt; margin: 0 0 6px; }
+    .col li { margin-bottom: 4px; }
+    .quote { border-left: 3px solid #c7d2fe; background: #f8fafc; padding: 5px 9px; margin: 0 0 5px; border-radius: 0 8px 8px 0; white-space: pre-wrap; page-break-inside: avoid; }
+    .muted { color: #64748b; }
+    .note { font-size: 8pt; color: #64748b; margin-top: 4px; }
+    .comments { font-size: 8.5pt; color: #334155; margin-top: 3px; }
+</style>
+</head>
+<body>
+<div class="page-header">{% if logo %}<img src="{{ logo }}" alt="">{% endif %}Evaluation report · {{ campaign.subject.full_name }} · {{ campaign.period }}</div>
+
+<div class="cover">
+    <div class="cover-top">
+        {% if logo %}<img class="logo" src="{{ logo }}" alt="Smart System">{% else %}<strong>Smart System</strong>{% endif %}
+        <div class="doc">{% if campaign.is_test %}<span style="color:#fbbf24;">Test round — not a real result</span><br>{% endif %}Confidential<br>Evaluation report</div>
+    </div>
+    <h1>{{ campaign.subject.full_name }}</h1>
+    <div class="sub">{{ campaign.snapshot.title }} · Period {{ campaign.period }}</div>
+    <div class="sub" style="margin-top:6px; font-size:8.5pt;">Generated {{ generated_at|date:"d M Y, H:i" }} by {{ generated_by.full_name|default:generated_by.username }} · Responses are anonymous</div>
+</div>
+
+<div class="kpis">
+    <div class="kpi">
+        <div class="l">Final score</div>
+        <div class="v {% if r.final is None %}muted{% elif r.final >= 70 %}good{% elif r.final >= 50 %}ok{% else %}bad{% endif %}">{% if r.final is not None %}{{ r.final }}%{% else %}—{% endif %}</div>
+        <div class="s">{{ r.final_label }}</div>
+    </div>
+    <div class="kpi">
+        <div class="l">Responses</div>
+        <div class="v">{{ r.answered }}<span style="font-size:11pt; color:#64748b;"> / {{ r.invited }}</span></div>
+        <div class="s">{{ r.response_rate }}% response rate</div>
+    </div>
+    <div class="kpi">
+        <div class="l">By group</div>
+        {% for g in r.by_group %}
+        <div class="s" style="margin-top:3px;">{{ g.label }}s ({{ g.count }}): <strong>{% if g.percent is not None %}{{ g.percent }}%{% elif g.hidden %}hidden (&lt;3){% else %}—{% endif %}</strong></div>
+        {% endfor %}
+    </div>
+</div>
+
+{% if r.few_answers %}<div class="note" style="margin-bottom:10px;">Note: fewer than 3 responses — read the results with care.</div>{% endif %}
+
+<h2>Score by area</h2>
+<table>
+    <thead><tr><th style="width:42%">Area</th><th class="num">Weight</th><th class="num">Average (1–5)</th><th class="num">Score</th><th style="width:28%"></th></tr></thead>
+    <tbody>
+    {% for s in r.sections %}
+    <tr>
+        <td><strong>{{ s.title }}</strong></td>
+        <td class="num">{{ s.weight|floatformat:"-2" }}%</td>
+        <td class="num">{% if s.avg is not None %}{{ s.avg }}{% else %}—{% endif %}</td>
+        <td class="num"><strong>{% if s.percent is not None %}{{ s.percent }}%{% else %}—{% endif %}</strong></td>
+        <td><div class="bar"><span style="width: {{ s.percent|default:0 }}%"></span></div></td>
+    </tr>
+    {% endfor %}
+    <tr><td><strong>Final score</strong></td><td class="num">100%</td><td></td><td class="num"><strong>{% if r.final is not None %}{{ r.final }}%{% else %}—{% endif %}</strong></td><td><div class="bar"><span style="width: {{ r.final|default:0 }}%; background:#0f172a;"></span></div></td></tr>
+    </tbody>
+</table>
+<div class="note">Each area's weight is split evenly between its statements. A 5 counts as 100%, a 3 as 60%. "Not observed" answers are left out of the score.</div>
+
+{% if r.top %}
+<div class="cols" style="margin-top:14px;">
+    <div class="col">
+        <h3 class="good">Strongest points</h3>
+        <ol style="margin:0; padding-left:16px;">{% for q in r.top %}<li>{{ q.text }} — <strong>{{ q.avg }}</strong></li>{% endfor %}</ol>
+    </div>
+    {% if r.bottom %}
+    <div class="col">
+        <h3 class="bad">Areas to improve</h3>
+        <ol style="margin:0; padding-left:16px;">{% for q in r.bottom %}<li>{{ q.text }} — <strong>{{ q.avg }}</strong></li>{% endfor %}</ol>
+    </div>
+    {% endif %}
+</div>
+{% endif %}
+
+<h2 style="page-break-before: always;">Results by statement</h2>
+<div class="note legend" style="margin-bottom:6px;">Spread of answers:{% for k, label in score_labels.items %}<span class="d{{ k }}"></span>{{ k }} {{ label }}{% endfor %}</div>
+<table>
+    <thead><tr><th style="width:54%">Statement</th><th class="num">Avg</th><th class="num">Score</th><th class="num">Answers</th><th class="num">N/O</th><th style="width:76px">Spread</th></tr></thead>
+    <tbody>
+    {% for s in r.sections %}
+    <tr class="sec-row"><td colspan="6">{{ forloop.counter }}. {{ s.title }}</td></tr>
+    {% for q in s.questions %}
+    <tr>
+        <td>{{ forloop.parentloop.counter }}.{{ forloop.counter }} {{ q.text }}
+            {% if q.comments %}<div class="comments">{% for c in q.comments %}<div class="quote">{{ c }}</div>{% endfor %}</div>{% endif %}
+        </td>
+        <td class="num"><strong>{% if q.avg is not None %}{{ q.avg }}{% else %}—{% endif %}</strong></td>
+        <td class="num">{% if q.percent is not None %}{{ q.percent }}%{% else %}—{% endif %}</td>
+        <td class="num">{{ q.count }}</td>
+        <td class="num muted">{{ q.not_observed }}</td>
+        <td><div class="dist">{% for k, n, pct in q.dist %}{% if n %}<span class="d{{ k }}" style="width: {{ pct }}%"></span>{% endif %}{% endfor %}</div></td>
+    </tr>
+    {% endfor %}
+    {% endfor %}
+    </tbody>
+</table>
+
+{% if r.open_questions %}
+<h2>Open answers</h2>
+{% for q in r.open_questions %}
+<div style="margin-bottom:12px;">
+    <div style="font-weight:700; margin-bottom:5px;">{{ q.text }}</div>
+    {% for a in q.answers %}<div class="quote">{{ a }}</div>{% empty %}<div class="muted">No answers.</div>{% endfor %}
+</div>
+{% endfor %}
+{% endif %}
+</body>
+</html>

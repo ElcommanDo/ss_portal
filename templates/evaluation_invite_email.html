@@ -1,0 +1,27 @@
+<div style="font-family: Arial, sans-serif; max-width: 600px; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden; margin: 0 auto; background: #ffffff;">
+    <div style="background-color: #0f172a; padding: 26px 30px; color: #ffffff; border-bottom: 4px solid #2563eb;">
+        <div style="font-size: 26px; line-height: 1;">{% if reminder %}⏰{% else %}📝{% endif %}</div>
+        <h1 style="margin: 10px 0 0; font-size: 20px; color: #ffffff;">{% if reminder %}Reminder: your evaluation is waiting{% else %}Your anonymous evaluation{% endif %}</h1>
+    </div>
+    <div style="padding: 26px 30px;">
+        <p style="color: #475569; margin-top: 0;">Hello <strong>{{ recipient.full_name|default:recipient.username }}</strong>,</p>
+        <p style="color: #1e293b; line-height: 1.6;">
+            Please share your evaluation of <strong>{{ subject_name }}</strong> for <strong>{{ campaign.period }}</strong>
+            ({{ question_count }} short questions, about 5 minutes).
+        </p>
+        <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="background: #ecfdf5; border-left: 4px solid #10b981; border-radius: 8px; margin: 18px 0;">
+            <tr><td style="padding: 12px 16px; color: #065f46; font-size: 14px; line-height: 1.5;">
+                🔒 <strong>Your answers are anonymous.</strong> Your name is not saved with them and nobody can see who answered what.
+            </td></tr>
+        </table>
+        {% if campaign.closes_on %}<p style="color: #475569; font-size: 14px;">Please answer before <strong>{{ campaign.closes_on|date:"d M Y" }}</strong>.</p>{% endif %}
+        <div style="margin: 30px 0 10px; text-align: center;">
+            <table role="presentation" border="0" cellpadding="0" cellspacing="0" align="center" style="margin: 0 auto;">
+                <tr><td align="center" bgcolor="#2563eb" style="border-radius: 10px;">
+                    <a href="{{ survey_url }}" target="_blank" style="font-size: 16px; font-weight: bold; color: #ffffff; text-decoration: none; padding: 14px 34px; display: inline-block; font-family: Arial, sans-serif;">Start the evaluation</a>
+                </td></tr>
+            </table>
+        </div>
+        <p style="margin-top: 26px; font-size: 12px; color: #94a3b8; text-align: center;">This link is personal and works once — please don't forward it. Automated message from the Smart System Self Service portal.</p>
+    </div>
+</div>

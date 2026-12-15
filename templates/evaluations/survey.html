@@ -1,0 +1,99 @@
+{% extends "evaluations/survey_base.html" %}
+{% block title %}Evaluate {{ subject_name }}{% endblock %}
+
+{% block body %}
+<style>
+    .q { border-top: 1px solid #f1f5f9; padding: 1rem 0; }
+    .q.missing { background: #fef2f2; border-radius: 12px; padding: 1rem; }
+    .scale { display: flex; flex-wrap: wrap; gap: .4rem; }
+    .scale input { position: absolute; opacity: 0; }
+    .scale label { min-width: 46px; text-align: center; padding: .4rem .6rem; border: 1px solid #cbd5e1; border-radius: 10px; cursor: pointer; font-weight: 700; background: #fff; user-select: none; }
+    .scale label small { display: block; font-weight: 500; font-size: .62rem; color: #64748b; }
+    .scale input:checked + label { background: #2563eb; border-color: #2563eb; color: #fff; }
+    .scale input:checked + label small { color: #dbeafe; }
+    .scale input:focus-visible + label { outline: 3px solid #93c5fd; }
+    .scale .na input:checked + label { background: #64748b; border-color: #64748b; }
+    .progress-sticky { position: sticky; top: 0; z-index: 10; background: #f1f5f9; padding: .5rem 0; }
+</style>
+
+<div class="card sv-card shadow-sm mb-3">
+    <div class="card-body p-4">
+        <h1 class="h4 fw-bold mb-1">{{ snap.title }}</h1>
+        <div class="text-muted mb-3">Evaluating <strong class="text-dark">{{ subject_name }}</strong> · {{ campaign.period }}</div>
+        <div class="anon p-3 small mb-3"><i class="fas fa-user-secret me-2"></i><strong>Your answers are anonymous.</strong> Your name is not saved with them and nobody — including the administrators — can see who answered what.</div>
+        {% if snap.instructions %}<div class="small" style="white-space: pre-wrap;">{{ snap.instructions }}</div>{% endif %}
+    </div>
+</div>
+
+{% if missing_count %}
+<div class="alert alert-danger" style="border-radius:14px;"><i class="fas fa-circle-exclamation me-1"></i>Please answer the {{ missing_count }} highlighted statement{{ missing_count|pluralize }} (choose N/O if you have not observed it).</div>
+{% endif %}
+
+<div class="progress-sticky">
+    <div class="d-flex justify-content-between small mb-1"><span class="fw-semibold">Progress</span><span id="progText">0 / {{ total }}</span></div>
+    <div class="progress" style="height:8px;"><div class="progress-bar" id="progBar" style="width:0%"></div></div>
+</div>
+
+<form method="post" id="surveyForm" novalidate>
+    {% csrf_token %}
+    {% for s in sections %}
+    <div class="card sv-card shadow-sm mb-3">
+        <div class="card-body p-4">
+            <h2 class="h6 fw-bold text-uppercase text-primary mb-1">{{ forloop.counter }}. {{ s.title }}</h2>
+            {% for q in s.questions %}
+            <div class="q {% if q.missing %}missing{% endif %}" data-q="{{ q.id }}">
+                <div class="fw-semibold mb-2" id="lbl{{ q.id }}">{{ forloop.parentloop.counter }}.{{ forloop.counter }} {{ q.text }}</div>
+                <div class="scale" role="radiogroup" aria-labelledby="lbl{{ q.id }}">
+                    {% for k, label in scores %}
+                    <span><input type="radio" name="q{{ q.id }}" id="q{{ q.id }}_{{ k }}" value="{{ k }}" {% if q.value == k|stringformat:"s" %}checked{% endif %}><label for="q{{ q.id }}_{{ k }}">{{ k }}<small>{{ label }}</small></label></span>
+                    {% endfor %}
+                    <span class="na"><input type="radio" name="q{{ q.id }}" id="q{{ q.id }}_na" value="na" {% if q.value == "na" %}checked{% endif %}><label for="q{{ q.id }}_na">N/O<small>Not observed</small></label></span>
+                </div>
+                <input type="text" name="c{{ q.id }}" value="{{ q.comment }}" maxlength="1000" class="form-control form-control-sm mt-2" placeholder="Comment (optional)" aria-label="Comment">
+            </div>
+            {% endfor %}
+        </div>
+    </div>
+    {% endfor %}
+
+    {% if open_qs %}
+    <div class="card sv-card shadow-sm mb-3">
+        <div class="card-body p-4">
+            <h2 class="h6 fw-bold text-uppercase text-primary mb-3">Additional questions <span class="text-muted fw-normal text-lowercase">(optional)</span></h2>
+            {% for q in open_qs %}
+            <div class="mb-3">
+                <label class="form-label fw-semibold" for="o{{ q.id }}">{{ q.text }}</label>
+                <textarea name="o{{ q.id }}" id="o{{ q.id }}" rows="3" maxlength="3000" class="form-control">{{ q.value }}</textarea>
+            </div>
+            {% endfor %}
+        </div>
+    </div>
+    {% endif %}
+
+    <button class="btn btn-primary btn-lg rounded-pill w-100 shadow"><i class="fas fa-paper-plane me-2"></i>Submit anonymously</button>
+    <div class="text-center small text-muted mt-2">You can submit once. After that this link closes.</div>
+</form>
+
+<script>
+(function () {
+    const form = document.getElementById("surveyForm"), total = {{ total }};
+    const bar = document.getElementById("progBar"), txt = document.getElementById("progText");
+    function update() {
+        const done = new Set([...form.querySelectorAll(".scale input:checked")].map(i => i.name)).size;
+        txt.textContent = done + " / " + total;
+        bar.style.width = (total ? done / total * 100 : 100) + "%";
+        form.querySelectorAll(".q.missing").forEach(q => { if (q.querySelector("input:checked")) q.classList.remove("missing"); });
+    }
+    form.addEventListener("change", update);
+    update();
+    form.addEventListener("submit", e => {
+        const unanswered = [...form.querySelectorAll(".q")].filter(q => !q.querySelector(".scale input:checked"));
+        if (unanswered.length) {
+            e.preventDefault();
+            unanswered.forEach(q => q.classList.add("missing"));
+            unanswered[0].scrollIntoView({behavior: "smooth", block: "center"});
+        }
+    });
+})();
+</script>
+{% endblock %}

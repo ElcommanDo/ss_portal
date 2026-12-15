@@ -1041,3 +1041,192 @@ class ActivityTypeTests(TasksTestBase):
         page = self.client.get(reverse("add_timesheet"))
         self.assertNotContains(page, ">Customer Support</option>")
         self.assertContains(page, ">Testing</option>")
+
+
+from .models import (EvaluationCampaign, EvaluationForm, EvaluationInvite, EvaluationQuestion,  # noqa: E402
+                     EvaluationResponse, EvaluationSection)
+from .evaluation_utils import audience, score_answers  # noqa: E402
+
+
+@override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+                   SITE_URL="https://portal.example.com")
+class EvaluationTests(TasksTestBase):
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        cls.pmo = Team.objects.create(title="PMO", team_lead="No Team leader")
+        cls.pm = CustomUser.objects.create_user("mhossam", "pw", role="admin", full_name="Mohamed Hossam",
+                                                team=cls.pmo, email="pm@example.com")
+        cls.ceo = CustomUser.objects.create_user("ceo1", "pw", role="ceo", full_name="Ceo", team=cls.tech,
+                                                 email="ceo@example.com")
+        cls.form = EvaluationForm.objects.get(kind="pm_by_team")
+
+    def generate(self, teams=None):
+        self.client.force_login(self.admin)
+        teams = teams or [self.tech, self.func]
+        self.client.post(reverse("evaluation_generate"), {
+            "form": self.form.pk, "subject": self.pm.pk, "period": "Q4 2026",
+            "teams": [t.pk for t in teams]})
+        return EvaluationCampaign.objects.get()
+
+    def full_answers(self, campaign, score="4"):
+        data = {}
+        for s in campaign.snapshot["sections"]:
+            for q in s["questions"]:
+                data[f"q{q['id']}"] = score
+        return data
+
+    def test_seeded_form_matches_the_excel(self):
+        self.assertEqual(self.form.sections.count(), 5)
+        self.assertEqual(self.form.questions.filter(kind="rating").count(), 20)
+        self.assertEqual(self.form.questions.filter(kind="text").count(), 3)
+        self.assertEqual(sum(s.weight for s in self.form.sections.all()), 100)
+        self.assertFalse(EvaluationForm.objects.get(kind="pm_to_resource").is_ready)
+
+    def test_audience_is_members_and_leaders_never_pm_or_ceo(self):
+        people = {u.username: leader for u, leader in audience([self.tech, self.func], self.pm)}
+        self.assertEqual(set(people), {"techlead", "funclead", "eng1", "eng2", "feng"})
+        self.assertTrue(people["techlead"])
+        self.assertFalse(people["eng1"])
+
+    def test_generate_sends_personal_links_by_notification_and_email(self):
+        mail.outbox.clear()
+        c = self.generate()
+        self.assertEqual(c.invites.count(), 5)
+        self.assertEqual(len(mail.outbox), 5)
+        self.assertNotIn(self.pm.email, [m.to[0] for m in mail.outbox])
+        self.assertNotIn(self.ceo.email, [m.to[0] for m in mail.outbox])
+        invite = c.invites.get(user=self.eng1)
+        self.assertIn(f"https://portal.example.com/evaluate/{invite.token}/", mail.outbox[0].alternatives[0][0]
+                      if mail.outbox[0].to == [self.eng1.email] else
+                      next(m for m in mail.outbox if m.to == [self.eng1.email]).alternatives[0][0])
+        self.assertTrue(Notification.objects.filter(recipient=self.eng1, url=f"/evaluate/{invite.token}/").exists())
+
+    def test_survey_is_anonymous_and_single_use(self):
+        c = self.generate()
+        invite = c.invites.get(user=self.eng1)
+        url = reverse("evaluation_survey", args=[invite.token])
+        self.client.logout()
+        page = self.client.get(url)
+        self.assertContains(page, "Your answers are anonymous")
+        self.assertContains(page, "Mohamed Hossam")
+        # Missing answers are refused.
+        resp = self.client.post(url, {})
+        self.assertContains(resp, "highlighted statement")
+        self.assertFalse(EvaluationResponse.objects.exists())
+        data = self.full_answers(c, "4")
+        first = c.snapshot["sections"][0]["questions"][0]["id"]
+        data[f"q{first}"] = "na"
+        data[f"c{first}"] = "Never saw it"
+        data[f"o{c.snapshot['open_questions'][0]['id']}"] = "Great follow-up"
+        self.assertContains(self.client.post(url, data), "Thank you")
+        r = EvaluationResponse.objects.get()
+        self.assertEqual(r.respondent_group, "member")
+        self.assertEqual(r.score_percent, 80)  # all 4s, the N/O one is left out
+        self.assertFalse(any(f.name in ("user", "invite") for f in EvaluationResponse._meta.fields))
+        invite.refresh_from_db()
+        self.assertTrue(invite.submitted)
+        self.assertContains(self.client.post(url, data), "Already answered")
+        self.assertEqual(EvaluationResponse.objects.count(), 1)
+
+    def test_closed_round_refuses_answers(self):
+        c = self.generate()
+        c.is_open = False
+        c.save()
+        invite = c.invites.first()
+        self.assertContains(self.client.get(reverse("evaluation_survey", args=[invite.token])), "closed")
+
+    def test_weighted_score_like_the_excel(self):
+        c = self.generate()
+        answers = {}
+        for i, s in enumerate(c.snapshot["sections"]):
+            for q in s["questions"]:
+                answers[str(q["id"])] = {"score": 5 if i == 1 else 3}  # 25% area at 5, rest at 3
+        # 0.25*100 + 0.75*60 = 70
+        self.assertEqual(score_answers(c.snapshot, answers), 70)
+
+    def test_results_page_and_pdf(self):
+        c = self.generate()
+        for i, inv in enumerate(c.invites.all()[:3]):
+            self.client.post(reverse("evaluation_survey", args=[inv.token]), self.full_answers(c, str(3 + i % 2)))
+        self.client.force_login(self.admin)
+        page = self.client.get(reverse("evaluation_campaign", args=[c.pk]))
+        self.assertEqual(page.status_code, 200)
+        self.assertEqual(page.context["r"]["answered"], 3)
+        self.assertIsNotNone(page.context["r"]["final"])
+        pdf = self.client.get(reverse("evaluation_report_pdf", args=[c.pk]))
+        self.assertEqual(pdf["Content-Type"], "application/pdf")
+        self.assertTrue(pdf.content.startswith(b"%PDF"))
+
+    def test_only_admins_and_never_the_evaluated_person(self):
+        c = self.generate()
+        self.client.force_login(self.eng1)
+        self.assertEqual(self.client.get(reverse("evaluations_home")).status_code, 403)
+        self.assertEqual(self.client.get(reverse("evaluation_campaign", args=[c.pk])).status_code, 403)
+        self.client.force_login(self.pm)  # an admin, but this is about them
+        self.assertEqual(self.client.get(reverse("evaluation_campaign", args=[c.pk])).status_code, 403)
+        self.assertEqual(self.client.get(reverse("evaluation_report_pdf", args=[c.pk])).status_code, 403)
+        self.assertNotContains(self.client.get(reverse("evaluations_home")),
+                               f'href="{reverse("evaluation_campaign", args=[c.pk])}"')
+
+    def test_editing_questions_does_not_change_sent_rounds(self):
+        c = self.generate()
+        self.client.force_login(self.admin)
+        url = reverse("evaluation_form_edit", args=[self.form.pk])
+        sec = self.form.sections.first()
+        self.client.post(url, {"action": "add_question", "kind": "rating", "section": sec.pk, "text": "Plans well"})
+        q = EvaluationQuestion.objects.get(text="Plans well")
+        self.client.post(url, {"action": "save_question", "id": q.pk, "text": "Plans very well", "order": 1,
+                               "is_active": "on", "section": sec.pk})
+        q.refresh_from_db()
+        self.assertEqual(q.text, "Plans very well")
+        self.client.post(url, {"action": "save_section", "id": sec.pk, "title": "Knowledge", "weight": "30",
+                               "order": 1})
+        sec.refresh_from_db()
+        self.assertEqual((sec.title, sec.weight), ("Knowledge", 30))
+        self.client.post(url, {"action": "delete_question", "id": q.pk})
+        self.assertFalse(EvaluationQuestion.objects.filter(pk=q.pk).exists())
+        c.refresh_from_db()
+        self.assertEqual(c.snapshot["sections"][0]["title"], "Job knowledge")
+
+    def test_not_ready_form_cannot_be_sent(self):
+        self.client.force_login(self.admin)
+        other = EvaluationForm.objects.get(kind="pm_to_resource")
+        self.client.post(reverse("evaluation_generate"), {"form": other.pk, "subject": self.eng1.pk,
+                                                         "period": "Q4", "teams": [self.tech.pk]})
+        self.assertFalse(EvaluationCampaign.objects.exists())
+
+    def test_remind_only_pending(self):
+        c = self.generate()
+        inv = c.invites.get(user=self.eng1)
+        self.client.post(reverse("evaluation_survey", args=[inv.token]), self.full_answers(c))
+        self.client.force_login(self.admin)
+        mail.outbox.clear()
+        self.client.post(reverse("evaluation_campaign_action", args=[c.pk]), {"action": "remind"})
+        self.assertEqual(len(mail.outbox), 4)
+        self.assertNotIn(self.eng1.email, [m.to[0] for m in mail.outbox])
+
+    def test_test_run_sends_only_to_testers(self):
+        mail.outbox.clear()
+        self.client.force_login(self.admin)
+        resp = self.client.post(reverse("evaluation_generate"), {
+            "form": self.form.pk, "subject": self.pm.pk, "period": "Q4 2026",
+            "teams": [self.tech.pk, self.func.pk], "test_run": "1", "testers": [self.eng1.pk, self.pm.pk]})
+        c = EvaluationCampaign.objects.get()
+        self.assertTrue(c.is_test)
+        self.assertEqual([i.user for i in c.invites.all()], [self.eng1])  # the subject is never a tester
+        self.assertEqual([m.to for m in mail.outbox], [[self.eng1.email]])
+        self.assertTrue(mail.outbox[0].subject.startswith("📝 [TEST]"))
+        self.assertFalse(c.teams.exists())
+        self.assertContains(self.client.get(resp.url), "TEST")
+        # A test round can be deleted even after it was answered.
+        inv = c.invites.get()
+        self.client.post(reverse("evaluation_survey", args=[inv.token]), self.full_answers(c))
+        self.client.post(reverse("evaluation_campaign_action", args=[c.pk]), {"action": "delete"})
+        self.assertFalse(EvaluationCampaign.objects.exists())
+
+    def test_test_run_needs_a_tester(self):
+        self.client.force_login(self.admin)
+        self.client.post(reverse("evaluation_generate"), {
+            "form": self.form.pk, "subject": self.pm.pk, "period": "Q4", "test_run": "1"})
+        self.assertFalse(EvaluationCampaign.objects.exists())
