@@ -1090,6 +1090,15 @@ class EvaluationTests(TasksTestBase):
             "teams": [t.pk for t in teams]})
         return EvaluationCampaign.objects.get()
 
+    def flush(self, campaign):
+        """Send the queued e-mails the way the round page does: batch after batch."""
+        url = reverse("evaluation_send_batch", args=[campaign.pk])
+        for _ in range(50):
+            d = self.client.post(url).json()
+            if d["done"]:
+                return d
+        self.fail("queue never emptied")
+
     def full_answers(self, campaign, score="4"):
         data = {}
         for s in campaign.snapshot["sections"]:
@@ -1114,6 +1123,9 @@ class EvaluationTests(TasksTestBase):
         mail.outbox.clear()
         c = self.generate()
         self.assertEqual(c.invites.count(), 5)
+        self.assertEqual(len(mail.outbox), 0)          # generating only queues the e-mails
+        d = self.flush(c)
+        self.assertEqual((d["sent"], d["failed"], d["pending"]), (5, 0, 0))
         self.assertEqual(len(mail.outbox), 5)
         self.assertNotIn(self.pm.email, [m.to[0] for m in mail.outbox])
         self.assertNotIn(self.ceo.email, [m.to[0] for m in mail.outbox])
@@ -1219,11 +1231,13 @@ class EvaluationTests(TasksTestBase):
 
     def test_remind_only_pending(self):
         c = self.generate()
+        self.flush(c)
         inv = c.invites.get(user=self.eng1)
         self.client.post(reverse("evaluation_survey", args=[inv.token]), self.full_answers(c))
         self.client.force_login(self.admin)
         mail.outbox.clear()
         self.client.post(reverse("evaluation_campaign_action", args=[c.pk]), {"action": "remind"})
+        self.flush(c)
         self.assertEqual(len(mail.outbox), 4)
         self.assertNotIn(self.eng1.email, [m.to[0] for m in mail.outbox])
 
@@ -1234,6 +1248,7 @@ class EvaluationTests(TasksTestBase):
             "form": self.form.pk, "subject": self.pm.pk, "period": "Q4 2026",
             "teams": [self.tech.pk, self.func.pk], "test_run": "1", "testers": [self.eng1.pk, self.pm.pk]})
         c = EvaluationCampaign.objects.get()
+        self.flush(c)
         self.assertTrue(c.is_test)
         self.assertEqual([i.user for i in c.invites.all()], [self.eng1])  # the subject is never a tester
         self.assertEqual([m.to for m in mail.outbox], [[self.eng1.email]])
@@ -1245,6 +1260,64 @@ class EvaluationTests(TasksTestBase):
         self.client.post(reverse("evaluation_survey", args=[inv.token]), self.full_answers(c))
         self.client.post(reverse("evaluation_campaign_action", args=[c.pk]), {"action": "delete"})
         self.assertFalse(EvaluationCampaign.objects.exists())
+
+    def test_failed_emails_are_recorded_and_only_they_are_resent(self):
+        from unittest import mock
+        from django.core.mail import get_connection as real_get_connection
+        c = self.generate()
+        real = real_get_connection()
+
+        class Flaky:
+            def open(self): pass
+            def close(self): pass
+            def send_messages(self, msgs):
+                if msgs[0].to == ["feng@example.com"]:
+                    raise OSError("550 mailbox unavailable")
+                return real.send_messages(msgs)
+
+        mail.outbox.clear()
+        with mock.patch("app.evaluation_utils.get_connection", return_value=Flaky()):
+            d = self.flush(c)
+        self.assertEqual((d["sent"], d["failed"]), (4, 1))
+        bad = c.invites.get(email_status="failed")
+        self.assertEqual(bad.user, self.feng)
+        self.assertIn("550", bad.email_error)
+        page = self.client.get(reverse("evaluation_campaign", args=[c.pk]))
+        self.assertContains(page, "Resend to the 1 failed")
+        self.assertContains(page, "550 mailbox unavailable")
+        # Resend goes to the failed person only.
+        mail.outbox.clear()
+        self.client.post(reverse("evaluation_campaign_action", args=[c.pk]), {"action": "retry_failed"})
+        d = self.flush(c)
+        self.assertEqual([m.to for m in mail.outbox], [["feng@example.com"]])
+        self.assertEqual((d["sent"], d["failed"]), (5, 0))
+
+    def test_mail_server_down_marks_the_batch_failed(self):
+        from unittest import mock
+        c = self.generate()
+        down = mock.Mock()
+        down.open.side_effect = OSError("Connection refused")
+        with mock.patch("app.evaluation_utils.get_connection", return_value=down):
+            d = self.flush(c)
+        self.assertEqual((d["sent"], d["failed"]), (0, 5))
+        self.assertTrue(all("Connection refused" in e for e in c.invites.values_list("email_error", flat=True)))
+
+    def test_batches_are_small_and_people_without_email_are_flagged(self):
+        from .evaluation_utils import send_pending_emails
+        CustomUser.objects.filter(pk=self.eng2.pk).update(email="")
+        c = self.generate()
+        self.assertEqual(c.invites.get(user=self.eng2).email_status, "no_email")
+        d = send_pending_emails(c, limit=2)
+        self.assertEqual((d["sent"], d["pending"], d["no_email"]), (2, 2, 1))
+
+    def test_people_missed_by_a_cut_off_round_can_be_invited(self):
+        c = self.generate()
+        c.invites.filter(user__in=[self.eng1, self.feng]).delete()     # as if the request died half-way
+        page = self.client.get(reverse("evaluation_campaign", args=[c.pk]))
+        self.assertContains(page, "Send to 2 who have no link yet")
+        self.client.post(reverse("evaluation_campaign_action", args=[c.pk]), {"action": "invite_missing"})
+        self.assertEqual(c.invites.count(), 5)
+        self.assertEqual(c.invites.filter(email_status="pending").count(), 5)
 
     def test_test_run_needs_a_tester(self):
         self.client.force_login(self.admin)

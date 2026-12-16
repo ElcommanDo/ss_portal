@@ -8,14 +8,17 @@ are left out and the remaining weights are rescaled, so they never pull the
 score down.
 """
 import secrets
+import time
 from collections import defaultdict
 from decimal import Decimal
 
 from django.conf import settings
-from django.core.mail import send_mail
-from django.db.models import Q
+from django.core.mail import EmailMultiAlternatives, get_connection
+from django.db import transaction
+from django.db.models import Count, Q
 from django.template.loader import render_to_string
 from django.urls import reverse
+from django.utils import timezone
 
 from .models import (CustomUser, EvaluationCampaign, EvaluationInvite, EvaluationResponse, Notification,
                      Team)
@@ -129,32 +132,99 @@ def survey_path(invite):
     return reverse("evaluation_survey", args=[invite.token])
 
 
-def _send_invite(invite, reminder=False):
-    """In-app notification + e-mail with the personal link. Returns True if the e-mail went out."""
+def _invite_title(invite, reminder):
     campaign = invite.campaign
     who = campaign.subject.full_name or campaign.subject.username
     title = (f"Reminder: evaluate {who} ({campaign.period})" if reminder
              else f"Your anonymous evaluation of {who} ({campaign.period})")
-    if campaign.is_test:
-        title = "[TEST] " + title
-    msg = ("Your answers are anonymous — nobody can see who answered what. "
-           "It takes about 5 minutes.")
-    Notification.objects.create(recipient=invite.user, title=title[:200], message=msg, url=survey_path(invite))
-    if not invite.user.email:
-        return False
+    return ("[TEST] " if campaign.is_test else "") + title
+
+
+INVITE_MSG = "Your answers are anonymous — nobody can see who answered what. It takes about 5 minutes."
+
+
+def _notify_invite(invite, reminder=False):
+    """In-app notification with the personal link (instant — no e-mail)."""
+    Notification.objects.create(recipient=invite.user, title=_invite_title(invite, reminder)[:200],
+                                message=INVITE_MSG, url=survey_path(invite))
+
+
+def _invite_email(invite):
+    """The e-mail with the personal link, ready to send."""
+    campaign = invite.campaign
+    reminder = invite.email_kind == "reminder"
+    title = _invite_title(invite, reminder)
+    url = absolute_url(survey_path(invite))
     html = render_to_string("evaluation_invite_email.html", {
-        "recipient": invite.user, "campaign": campaign, "subject_name": who, "reminder": reminder,
-        "survey_url": absolute_url(survey_path(invite)),
+        "recipient": invite.user, "campaign": campaign,
+        "subject_name": campaign.subject.full_name or campaign.subject.username, "reminder": reminder,
+        "survey_url": url,
         "question_count": sum(len(s["questions"]) for s in campaign.snapshot.get("sections", []))
                           + len(campaign.snapshot.get("open_questions", [])),
     })
-    try:
-        send_mail(subject=("⏰ " if reminder else "📝 ") + title, message=f"{msg}\n{absolute_url(survey_path(invite))}",
-                  from_email=settings.DEFAULT_FROM_EMAIL, recipient_list=[invite.user.email],
-                  html_message=html, fail_silently=False)
-        return True
-    except Exception:
-        return False
+    msg = EmailMultiAlternatives(subject=("⏰ " if reminder else "📝 ") + title, body=f"{INVITE_MSG}\n{url}",
+                                 from_email=settings.DEFAULT_FROM_EMAIL, to=[invite.user.email])
+    msg.attach_alternative(html, "text/html")
+    return msg
+
+
+def _queue_invite(invite, reminder=False):
+    """Mark the e-mail as waiting to be sent (or as impossible without an address)."""
+    invite.email_kind = "reminder" if reminder else "invite"
+    invite.email_status = "pending" if invite.user.email else "no_email"
+    invite.email_error = ""
+
+
+# E-mails are sent a few at a time over one SMTP connection, so no single
+# request runs into the server's time limit (the cause of half-sent rounds).
+SEND_BATCH_SIZE = 6
+SEND_TIME_BUDGET = 12  # seconds per batch
+
+
+def send_pending_emails(campaign, limit=SEND_BATCH_SIZE, budget=SEND_TIME_BUDGET):
+    """Send up to `limit` waiting e-mails of a round and record each result. Returns delivery_summary()."""
+    started = time.monotonic()
+    batch = list(campaign.invites.filter(email_status="pending")
+                 .select_related("user", "campaign", "campaign__subject").order_by("pk")[:limit])
+    if batch:
+        conn = get_connection(fail_silently=False)
+        try:
+            conn.open()
+        except Exception as exc:  # cannot reach / log in to the mail server: nothing in this batch went out
+            for inv in batch:
+                inv.email_status, inv.email_error = "failed", f"Mail server: {exc}"[:300]
+                inv.save(update_fields=["email_status", "email_error"])
+            return delivery_summary(campaign)
+        try:
+            for inv in batch:
+                if time.monotonic() - started > budget:
+                    break
+                try:
+                    conn.send_messages([_invite_email(inv)])
+                    inv.email_status, inv.email_error, inv.email_sent_at = "sent", "", timezone.now()
+                except Exception as exc:
+                    inv.email_status, inv.email_error = "failed", str(exc)[:300] or exc.__class__.__name__
+                inv.save(update_fields=["email_status", "email_error", "email_sent_at"])
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+    return delivery_summary(campaign)
+
+
+def delivery_summary(campaign):
+    counts = dict(campaign.invites.values_list("email_status").annotate(n=Count("pk")))
+    out = {k: counts.get(k, 0) for k, _ in EvaluationInvite.EMAIL_STATUS}
+    out["total"] = sum(out.values())
+    out["done"] = out["pending"] == 0
+    return out
+
+
+def retry_failed(campaign, include_unknown=False):
+    """Put failed (and optionally unknown) e-mails back in the queue. Returns how many."""
+    statuses = ["failed"] + (["unknown"] if include_unknown else [])
+    return campaign.invites.filter(email_status__in=statuses).update(email_status="pending", email_error="")
 
 
 # Pre-ticked testers for a test round (usernames, case-insensitive).
@@ -182,7 +252,7 @@ def tester_audience(users, subject):
 def create_campaign(form, subject, period, teams, actor, closes_on=None, testers=None):
     """
     Freeze the questions, create one personal link per evaluator and send them
-    (notification + e-mail). Returns (campaign, invited_count, mail_failures).
+    (in-app notification now, e-mail queued). Returns (campaign, invited_count).
     With `testers` it is a test round: only those users get the link.
     Raises ValueError when there is nothing to send or nobody to send it to.
     """
@@ -201,28 +271,45 @@ def create_campaign(form, subject, period, teams, actor, closes_on=None, testers
                                                  is_test=is_test)
     if not is_test:
         campaign.teams.set(teams)
-    failures = 0
+    _create_invites(campaign, people)
+    return campaign, len(people)
+
+
+@transaction.atomic
+def _create_invites(campaign, people):
+    """Links + in-app notifications for everyone at once; the e-mails wait in the queue."""
     for user, is_leader in people:
-        invite = EvaluationInvite.objects.create(campaign=campaign, user=user, is_leader=is_leader,
-                                                 token=secrets.token_urlsafe(32))
-        if not _send_invite(invite):
-            failures += 1
-    return campaign, len(people), failures
+        invite = EvaluationInvite(campaign=campaign, user=user, is_leader=is_leader,
+                                  token=secrets.token_urlsafe(32))
+        _queue_invite(invite)
+        invite.save()
+        _notify_invite(invite)
 
 
+def missing_people(campaign):
+    """People in the round's teams who have no link yet (e.g. a round cut off half-way, or new joiners)."""
+    if campaign.is_test:
+        return []
+    have = set(campaign.invites.values_list("user_id", flat=True))
+    return [(u, leader) for u, leader in audience(campaign.teams.all(), campaign.subject) if u.pk not in have]
+
+
+def invite_missing(campaign):
+    people = missing_people(campaign)
+    _create_invites(campaign, people)
+    return len(people)
+
+
+@transaction.atomic
 def remind_pending(campaign):
-    """Re-send the link to everyone who has not answered yet. Returns (count, failures)."""
-    from django.utils import timezone
-    pending = campaign.invites.filter(submitted=False).select_related("user", "campaign", "campaign__subject")
-    failures = 0
-    n = 0
+    """Queue a reminder for everyone who has not answered yet. Returns how many."""
+    pending = list(campaign.invites.filter(submitted=False).select_related("user", "campaign", "campaign__subject"))
     for invite in pending:
-        n += 1
-        if not _send_invite(invite, reminder=True):
-            failures += 1
+        _queue_invite(invite, reminder=True)
         invite.reminded_at = timezone.now()
-        invite.save(update_fields=["reminded_at"])
-    return n, failures
+        invite.save(update_fields=["email_kind", "email_status", "email_error", "reminded_at"])
+        _notify_invite(invite, reminder=True)
+    return len(pending)
 
 
 # ---------------------------------------------------------------------------

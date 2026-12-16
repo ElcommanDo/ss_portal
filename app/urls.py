@@ -68,6 +68,7 @@ urlpatterns = [
     path('evaluations/forms/<int:pk>/', evaluation_views.evaluation_form_edit, name="evaluation_form_edit"),
     path('evaluations/<int:pk>/', evaluation_views.evaluation_campaign, name="evaluation_campaign"),
     path('evaluations/<int:pk>/action/', evaluation_views.evaluation_campaign_action, name="evaluation_campaign_action"),
+    path('evaluations/<int:pk>/send/', evaluation_views.evaluation_send_batch, name="evaluation_send_batch"),
     path('evaluations/<int:pk>/report.pdf', evaluation_views.evaluation_report_pdf, name="evaluation_report_pdf"),
     path('evaluate/<str:token>/', evaluation_views.evaluation_survey, name="evaluation_survey"),
     path('google/connect/', task_views.google_connect, name="google_connect"),

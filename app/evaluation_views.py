@@ -10,7 +10,7 @@ from django.contrib.auth.decorators import login_required
 from django.contrib.staticfiles import finders
 from django.core.exceptions import PermissionDenied
 from django.db.models import Max, Sum
-from django.http import Http404, HttpResponse
+from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.template.loader import render_to_string
 from django.utils import timezone
@@ -19,7 +19,8 @@ from django.views.decorators.http import require_POST
 
 from .evaluation_utils import (
     SCORE_LABELS, audience, campaign_results, campaign_summary, can_manage_evaluations, create_campaign,
-    default_teams, default_testers, parse_submission, rating_items, remind_pending, submit_response,
+    default_teams, default_testers, delivery_summary, invite_missing, missing_people, parse_submission,
+    rating_items, remind_pending, retry_failed, send_pending_emails, submit_response,
 )
 from .models import (CustomUser, EvaluationCampaign, EvaluationForm, EvaluationInvite, EvaluationQuestion,
                      EvaluationSection, Team)
@@ -99,7 +100,7 @@ def evaluation_generate(request):
         messages.error(request, "Choose at least one team to send the evaluation to.")
     else:
         try:
-            campaign, n, failures = create_campaign(form, subject, period, teams, request.user, closes_on,
+            campaign, n = create_campaign(form, subject, period, teams, request.user, closes_on,
                                                     testers=testers)
         except ValueError as exc:
             messages.error(request, str(exc))
@@ -110,10 +111,7 @@ def evaluation_generate(request):
                    + ". The teams received nothing.")
         else:
             msg = f"Evaluation of {subject.full_name} ({campaign.period}) sent to {n} people."
-        if failures:
-            messages.warning(request, msg + f" {failures} e-mail(s) could not be sent — they still have the in-app notification.")
-        else:
-            messages.success(request, msg)
+        messages.success(request, msg + " The e-mails are being sent now — keep this page open until it says done.")
         return redirect("evaluation_campaign", pk=campaign.pk)
     return redirect("evaluations_home")
 
@@ -139,7 +137,19 @@ def evaluation_campaign(request, pk):
     pending = campaign.invites.filter(submitted=False).count()
     return render(request, "evaluations/campaign.html", {
         "campaign": campaign, "r": results, "pending": pending, "score_labels": SCORE_LABELS,
+        "delivery": delivery_summary(campaign),
+        # Names and delivery only — never whether someone answered (answers stay anonymous).
+        "invites": campaign.invites.select_related("user").order_by("email_status", "user__full_name"),
+        "missing": missing_people(campaign) if campaign.is_open else [],
     })
+
+
+@login_required
+@require_POST
+def evaluation_send_batch(request, pk):
+    """Send the next few waiting e-mails of a round (called repeatedly by the round page)."""
+    campaign = _visible_campaign(request.user, pk)
+    return JsonResponse(send_pending_emails(campaign))
 
 
 @login_required
@@ -159,13 +169,23 @@ def evaluation_campaign_action(request, pk):
         if not campaign.is_open:
             messages.warning(request, "Reopen the evaluation before sending reminders.")
         else:
-            n, failures = remind_pending(campaign)
+            n = remind_pending(campaign)
             if n == 0:
                 messages.info(request, "Everybody has already answered.")
-            elif failures:
-                messages.warning(request, f"Reminder sent to {n} people; {failures} e-mail(s) failed.")
             else:
-                messages.success(request, f"Reminder sent to the {n} people who have not answered yet.")
+                messages.success(request, f"Reminder queued for the {n} people who have not answered yet — "
+                                          "the e-mails are being sent now.")
+    elif action in ("retry_failed", "retry_unknown"):
+        n = retry_failed(campaign, include_unknown=action == "retry_unknown")
+        messages.info(request, f"Sending again to {n} {'person' if n == 1 else 'people'}…" if n
+                      else "Nothing to send again.")
+    elif action == "invite_missing":
+        if not campaign.is_open:
+            messages.warning(request, "Reopen the evaluation before inviting more people.")
+        else:
+            n = invite_missing(campaign)
+            messages.success(request, f"Links created for {n} more {'person' if n == 1 else 'people'} — "
+                                      "the e-mails are being sent now." if n else "Everybody already has a link.")
     elif action == "delete":
         if campaign.responses.exists() and not campaign.is_test:
             messages.error(request, "This evaluation already has answers, so it can only be closed, not deleted.")

@@ -642,6 +642,14 @@ class EvaluationInvite(models.Model):
     is_leader = models.BooleanField(default=False)
     submitted = models.BooleanField(default=False)
     reminded_at = models.DateTimeField(null=True, blank=True)
+    # Delivery of the e-mail with the link (the in-app notification is always created).
+    EMAIL_STATUS = [('pending', 'Waiting to send'), ('sent', 'Sent'), ('failed', 'Failed'),
+                    ('no_email', 'No e-mail address'), ('unknown', 'Unknown (sent before tracking)')]
+    email_status = models.CharField(max_length=10, choices=EMAIL_STATUS, default='pending')
+    email_kind = models.CharField(max_length=10, choices=[('invite', 'Invitation'), ('reminder', 'Reminder')],
+                                  default='invite')
+    email_error = models.CharField(max_length=300, blank=True)
+    email_sent_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         unique_together = [('campaign', 'user')]

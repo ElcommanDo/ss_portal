@@ -42,6 +42,58 @@
     </div>
     {% endfor %}
 
+    <!-- E-mail delivery: who got the link by e-mail, who didn't, resend -->
+    <div class="card ev-card shadow-sm mb-4" id="delivery" data-send-url="{% url 'evaluation_send_batch' campaign.id %}" data-pending="{{ delivery.pending }}">
+        <div class="card-body p-4">
+            <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+                <h5 class="fw-bold mb-0"><i class="fas fa-envelope-circle-check me-2 text-primary"></i>E-mail delivery</h5>
+                <div class="d-flex flex-wrap gap-2 small">
+                    <span class="badge rounded-pill text-bg-success">{{ delivery.sent }} sent</span>
+                    {% if delivery.failed %}<span class="badge rounded-pill text-bg-danger">{{ delivery.failed }} failed</span>{% endif %}
+                    {% if delivery.pending %}<span class="badge rounded-pill text-bg-warning">{{ delivery.pending }} waiting</span>{% endif %}
+                    {% if delivery.no_email %}<span class="badge rounded-pill text-bg-secondary">{{ delivery.no_email }} without e-mail</span>{% endif %}
+                    {% if delivery.unknown %}<span class="badge rounded-pill text-bg-light border">{{ delivery.unknown }} unknown</span>{% endif %}
+                </div>
+            </div>
+            <div class="small text-muted mb-3">Everyone also has the link as an in-app notification. This list shows delivery only — never who answered.</div>
+
+            <div id="sendProgress" class="mb-3" {% if not delivery.pending %}hidden{% endif %}>
+                <div class="d-flex justify-content-between small mb-1"><span class="fw-semibold"><span class="spinner-border spinner-border-sm me-1"></span><span id="sendText">Sending e-mails… keep this page open</span></span><span id="sendCount"></span></div>
+                <div class="progress" style="height: 10px;"><div class="progress-bar progress-bar-striped progress-bar-animated" id="sendBar" style="width: 0%"></div></div>
+            </div>
+            <div id="sendError" class="alert alert-danger small py-2" hidden></div>
+
+            <form method="post" action="{% url 'evaluation_campaign_action' campaign.id %}" class="d-flex flex-wrap gap-2 mb-3">
+                {% csrf_token %}
+                {% if delivery.failed %}<button name="action" value="retry_failed" class="btn btn-danger btn-sm rounded-pill"><i class="fas fa-rotate-right me-1"></i>Resend to the {{ delivery.failed }} failed</button>{% endif %}
+                {% if delivery.unknown %}<button name="action" value="retry_unknown" class="btn btn-outline-secondary btn-sm rounded-pill" onclick="return confirm('Send the link again to the {{ delivery.unknown }} people whose delivery is unknown? Some of them may get it twice.');"><i class="fas fa-rotate-right me-1"></i>Send again to the {{ delivery.unknown }} unknown</button>{% endif %}
+                {% if missing %}<button name="action" value="invite_missing" class="btn btn-primary btn-sm rounded-pill" onclick="return confirm('Create links and send the evaluation to the {{ missing|length }} people in the teams who have no link yet?');"><i class="fas fa-user-plus me-1"></i>Send to {{ missing|length }} who have no link yet</button>{% endif %}
+            </form>
+            {% if missing %}
+            <div class="small mb-3"><span class="text-muted">No link yet:</span> {% for u, leader in missing %}{{ u.full_name|default:u.username }}{% if not forloop.last %}, {% endif %}{% endfor %}</div>
+            {% endif %}
+
+            <details {% if delivery.failed or delivery.unknown %}open{% endif %}>
+                <summary class="small fw-semibold text-primary" style="cursor:pointer;">People ({{ delivery.total }})</summary>
+                <div class="table-responsive mt-2">
+                    <table class="table table-sm align-middle mb-0 small">
+                        <thead class="table-light"><tr><th>Name</th><th>E-mail</th><th>Status</th><th>Details</th></tr></thead>
+                        <tbody>
+                        {% for inv in invites %}
+                            <tr>
+                                <td class="fw-semibold">{{ inv.user.full_name|default:inv.user.username }}</td>
+                                <td class="text-muted">{{ inv.user.email|default:"—" }}</td>
+                                <td><span class="badge {% if inv.email_status == 'sent' %}text-bg-success{% elif inv.email_status == 'failed' %}text-bg-danger{% elif inv.email_status == 'pending' %}text-bg-warning{% elif inv.email_status == 'no_email' %}text-bg-secondary{% else %}text-bg-light border{% endif %}">{{ inv.get_email_status_display }}</span>{% if inv.email_kind == 'reminder' %} <span class="text-muted">· reminder</span>{% endif %}</td>
+                                <td class="text-muted">{% if inv.email_status == 'failed' %}<span class="text-danger">{{ inv.email_error }}</span>{% elif inv.email_sent_at %}{{ inv.email_sent_at|date:"Y-m-d H:i" }}{% endif %}</td>
+                            </tr>
+                        {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </details>
+        </div>
+    </div>
+
     <div class="row g-3 mb-4">
         <div class="col-md-4"><div class="card ev-card shadow-sm h-100"><div class="card-body">
             <div class="kpi-label">Final score</div>
@@ -139,4 +191,38 @@
     </div></div>
     {% endif %}
 </div>
+<script>
+(function () {
+    const card = document.getElementById("delivery");
+    if (!card || !Number(card.dataset.pending)) return;
+    const bar = document.getElementById("sendBar"), count = document.getElementById("sendCount"),
+          text = document.getElementById("sendText"), err = document.getElementById("sendError");
+    const csrf = document.querySelector("#delivery input[name=csrfmiddlewaretoken]").value;
+    let failures = 0;
+    window.addEventListener("beforeunload", warn);
+    function warn(e) { e.preventDefault(); e.returnValue = ""; }
+    async function step() {
+        try {
+            const r = await fetch(card.dataset.sendUrl, {method: "POST", headers: {"X-CSRFToken": csrf}, credentials: "same-origin"});
+            if (!r.ok) throw new Error("HTTP " + r.status);
+            const d = await r.json();
+            failures = 0;
+            const handled = d.total - d.pending - d.unknown;
+            const queued = d.total - d.unknown;
+            bar.style.width = (queued ? handled / queued * 100 : 100) + "%";
+            count.textContent = `${d.sent} sent · ${d.failed} failed · ${d.pending} waiting`;
+            if (d.pending > 0) return step();
+            text.textContent = "Done";
+            window.removeEventListener("beforeunload", warn);
+            setTimeout(() => location.reload(), 600);
+        } catch (e) {
+            if (++failures < 4) return setTimeout(step, 2000 * failures);
+            window.removeEventListener("beforeunload", warn);
+            err.hidden = false;
+            err.textContent = "Sending stopped (" + e.message + "). Reload the page to continue — nobody is sent twice.";
+        }
+    }
+    step();
+})();
+</script>
 {% endblock %}
