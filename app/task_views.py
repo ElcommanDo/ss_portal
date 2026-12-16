@@ -4,6 +4,7 @@ reopen with feedback, transfer, and in-app notifications.
 """
 import json
 from datetime import datetime, time
+from urllib.parse import urlencode
 from decimal import Decimal
 
 from django.conf import settings
@@ -13,7 +14,7 @@ from django.core.mail import send_mail
 from django.core.paginator import Paginator
 from django.db.models import Case, Count, F, IntegerField, Q, Sum, Value, When
 from django.db.models.functions import Lower
-from django.http import JsonResponse
+from django.http import JsonResponse, QueryDict
 from django.shortcuts import get_object_or_404, redirect, render
 from django.template.loader import render_to_string
 from django.urls import reverse, reverse_lazy
@@ -26,7 +27,7 @@ from .models import (Assignement, CustomUser, GoogleCalendarLink, Notification, 
 from .task_utils import (
     NOTE_REQUIRED_STATUSES, absolute_url, add_comment, can_manage_tasks, can_reschedule_task,
     can_supervise_task, can_view_task, change_status, decide_reschedule, distribute_task, grouped_members,
-    log_activity, mentionable_users, notify, notify_creator, on_status_change, render_comment,
+    log_activity, mention_candidates, notify, notify_creator, on_status_change, render_comment,
     reschedule_approver, reschedule_needs_approval, send_assignment, set_tentative, status_options,
     submit_reschedule, sync_calendar, team_leader_of, visible_employees, visible_teams,
 )
@@ -165,6 +166,80 @@ def search_tasks(qs, q):
     if num.isdigit():
         cond |= Q(pk=int(num))
     return qs.filter(cond)
+NAV_SECTIONS = ("assigned", "created", "forwarded")
+
+
+def section_queryset(user, section, params, manager=None):
+    """
+    The ordered tasks of one section of the Tasks page ("assigned", "created",
+    "forwarded") for the given filters (q, status, employee, s_<section>).
+    Returns (queryset, sort_key) or (None, None) for a section the user doesn't have.
+    """
+    manager = can_manage_tasks(user) if manager is None else manager
+    base = Assignement.objects.select_related("employee", "created_by", "project", "team")
+    search = (params.get("q") or "").strip()
+    if section == "assigned":
+        qs = base.filter(employee=user)
+    elif section == "created":
+        selected = None
+        if manager and params.get("employee"):
+            selected = visible_employees(user).filter(pk=params.get("employee")).first()
+        qs = base.filter(employee=selected) if selected else base.filter(created_by=user)
+        status_filter = params.get("status", "")
+        if status_filter == "open":
+            qs = qs.filter(status__in=Assignement.OPEN_STATUSES)
+        elif status_filter:
+            qs = qs.filter(status=status_filter)
+    elif section == "forwarded" and manager:
+        forwarded_ids = TaskActivity.objects.filter(author=user).filter(
+            Q(kind="distributed") | Q(kind="comment", message__startswith="Transferred from")
+        ).values("task_id")
+        qs = base.filter(Q(distributed_by=user) | Q(pk__in=forwarded_ids)).exclude(employee=user)
+    else:
+        return None, None
+    return sort_tasks(search_tasks(qs, search), params.get(f"s_{section}"))
+
+
+def nav_query(section, params):
+    """Query string that remembers which list (and filters) a task was opened from."""
+    keep = {"nav": section}
+    for key in ("q", "status", "employee", f"s_{section}"):
+        if params.get(key):
+            keep[key] = params.get(key)
+    return urlencode(keep)
+
+
+def task_navigation(request, task):
+    """Previous / next task in the list the user opened this task from (kept in the session)."""
+    params = request.GET
+    if params.get("nav") in NAV_SECTIONS:
+        request.session["task_nav"] = nav_query(params["nav"], params)
+    saved = request.session.get("task_nav")
+    if not saved:
+        return None
+    params = QueryDict(saved)
+    section = params.get("nav")
+    qs, _ = section_queryset(request.user, section, params)
+    if qs is None:
+        return None
+    ids = list(qs.values_list("pk", flat=True))
+    if task.pk not in ids:
+        return None
+    i = ids.index(task.pk)
+    back = {k: v for k, v in params.items() if k != "nav"}
+
+    def url(pk):
+        return f"{reverse('task_detail', args=[pk])}?{saved}" if pk else None
+
+    return {
+        "position": i + 1, "total": len(ids),
+        "prev_url": url(ids[i - 1] if i > 0 else None),
+        "next_url": url(ids[i + 1] if i + 1 < len(ids) else None),
+        "label": {"assigned": "Assigned to me", "created": "Assigned by me", "forwarded": "Forwarded by me"}[section],
+        "back_url": reverse("missions_list") + (f"?{urlencode(back)}" if back else ""),
+    }
+
+
 @login_required
 def missions_list(request):
     user = request.user
@@ -215,21 +290,10 @@ def missions_list(request):
     if manager and request.GET.get("employee"):
         selected_employee = employees.filter(pk=request.GET.get("employee")).first()
 
-    base = Assignement.objects.select_related("employee", "created_by", "project", "team")
-    if selected_employee:
-        created_qs = base.filter(employee=selected_employee)
-    else:
-        created_qs = base.filter(created_by=user)
     status_filter = request.GET.get("status", "")
-    if status_filter == "open":
-        created_qs = created_qs.filter(status__in=Assignement.OPEN_STATUSES)
-    elif status_filter:
-        created_qs = created_qs.filter(status=status_filter)
     search = (request.GET.get("q") or "").strip()
-    created_qs, sort_created = sort_tasks(search_tasks(created_qs, search), request.GET.get("s_created"))
-    assigned_qs, sort_assigned = sort_tasks(search_tasks(base.filter(employee=user), search),
-                                            request.GET.get("s_assigned"))
-
+    created_qs, sort_created = section_queryset(user, "created", request.GET, manager)
+    assigned_qs, sort_assigned = section_queryset(user, "assigned", request.GET, manager)
     created_page = Paginator(created_qs, 10).get_page(request.GET.get("p_created"))
     assigned_page = Paginator(assigned_qs, 10).get_page(request.GET.get("p_assigned"))
 
@@ -237,12 +301,7 @@ def missions_list(request):
     forwarded_page = None
     sort_forwarded = DEFAULT_SORT
     if manager:
-        forwarded_ids = TaskActivity.objects.filter(author=user).filter(
-            Q(kind="distributed") | Q(kind="comment", message__startswith="Transferred from")
-        ).values("task_id")
-        forwarded_qs = (base.filter(Q(distributed_by=user) | Q(pk__in=forwarded_ids))
-                        .exclude(employee=user))
-        forwarded_qs, sort_forwarded = sort_tasks(search_tasks(forwarded_qs, search), request.GET.get("s_forwarded"))
+        forwarded_qs, sort_forwarded = section_queryset(user, "forwarded", request.GET, manager)
         forwarded_page = Paginator(forwarded_qs, 10).get_page(request.GET.get("p_forwarded"))
 
     pending_ids = set(RescheduleRequest.objects.filter(status="pending")
@@ -272,6 +331,7 @@ def missions_list(request):
         "search_total": (created_page.paginator.count + assigned_page.paginator.count
                          + (forwarded_page.paginator.count if forwarded_page else 0)) if search else None,
         "sorts": {"assigned": sort_assigned, "created": sort_created, "forwarded": sort_forwarded},
+        "nav": {sec: nav_query(sec, request.GET) for sec in NAV_SECTIONS},
         "created_tasks_by_me": created_page,
         "assigned_tasks_to_me": assigned_page,
         "forwarded_tasks": forwarded_page,
@@ -312,7 +372,7 @@ def task_detail(request, task_id):
 
     comments = list(task.comments.select_related("author").prefetch_related("mentions"))
     for c in comments:
-        c.html = render_comment(c.body, [m.username for m in c.mentions.all()])
+        c.html = render_comment(c.body, c.mentions.all())
 
     return render(request, "task_detail.html", {
         "task": task,
@@ -337,8 +397,9 @@ def task_detail(request, task_id):
         "status_options": status_options(user, task),
         "note_required_statuses": list(NOTE_REQUIRED_STATUSES),
         "comments": comments,
-        "mention_people": [{"u": p.username, "n": p.full_name or p.username}
-                           for p in mentionable_users().exclude(pk=user.pk)],
+        "mention_people": mention_candidates(task, user),
+        "nav": task_navigation(request, task),
+        "status_labels": dict(Assignement.STATUS_CHOICES),
     })
 
 

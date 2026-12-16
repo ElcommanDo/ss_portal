@@ -86,7 +86,7 @@ class TaskPagesTests(TasksTestBase):
         self.assertIn("Eng1", names)
         self.assertNotIn("Feng", names)
         self.assertContains(r, "Planned Finish")
-        self.assertContains(r, "Created By")
+        self.assertContains(r, "Created by")
 
     def test_tasks_page_for_engineer(self):
         self.task(self.eng1)
@@ -113,7 +113,7 @@ class TaskPagesTests(TasksTestBase):
         self.assertEqual(r.status_code, 200)
         self.assertContains(r, "did x")
         self.assertEqual(r.context["entries_count"], 1)
-        self.assertContains(r, "Created By")
+        self.assertContains(r, "Created by")
 
     def test_task_detail_forbidden_for_other_team_leader(self):
         t = self.task(self.eng1)
@@ -439,7 +439,7 @@ class DistributionTests(TasksTestBase):
         act = TaskActivity.objects.get(task=t, kind="distributed")
         self.assertEqual((act.old_value, act.new_value, act.author), ("Tech Leader", "Eng2", self.lead))
         r = self.client.get(reverse("task_detail", args=[t.id]))
-        self.assertContains(r, "Distributed By")
+        self.assertContains(r, "Distributed by")
 
 
 class RescheduleRequestTests(TasksTestBase):
@@ -888,7 +888,7 @@ class SortingAndSearchTests(TasksTestBase):
         self.assertEqual(self._ids(by_no, "assigned_tasks_to_me"), [t2.id])
         by_word = self.client.get(reverse("missions_list"), {"q": "server"})
         self.assertEqual(self._ids(by_word, "assigned_tasks_to_me"), [t1.id])
-        self.assertContains(by_word, f'href="/tasks/{t1.id}/" class="task-no"', html=False)
+        self.assertContains(by_word, f'href="/tasks/{t1.id}/?nav=', html=False)
 
 
 class StatusWithNotesTests(TasksTestBase):
@@ -978,6 +978,27 @@ class TaskChatTests(TasksTestBase):
         self.assertEqual(sorted(m.to[0] for m in mail.outbox), sorted([self.eng1.email, self.lead.email]))
         page = self.client.get(reverse("task_detail", args=[t.id]))
         self.assertContains(page, "On it &lt;b&gt;now&lt;/b&gt;")
+
+    def test_mention_by_full_name_is_recognised_and_wrong_names_are_not(self):
+        from .task_utils import find_mentions, render_comment
+        self.assertEqual(find_mentions("Hi @Tech Leader and @func leader, see @Tech Leaderx"), [self.lead, self.flead])
+        self.assertEqual(find_mentions("mail me at x@eng1 or @Tech Leeder"), [])
+        html = str(render_comment("@Tech Leader <b>", [self.lead]))
+        self.assertEqual(html, '<span class="mention">@Tech Leader</span> &lt;b&gt;')
+
+    def test_mention_candidates_order_task_then_team_then_others(self):
+        from .task_utils import mention_candidates
+        t = self.task(self.eng1, creator=self.flead)
+        TimesheetEntry.objects.create(user=self.feng, project=self.project, task=t, hours=1,
+                                      work_date=date.today(), task_description="x")
+        order = mention_candidates(t, self.eng2)
+        groups = [p["g"] for p in order]
+        self.assertEqual(groups, sorted(groups, key=["task", "team", "others"].index))
+        by_group = {g: {p["u"] for p in order if p["g"] == g} for g in ("task", "team", "others")}
+        self.assertEqual(by_group["task"], {"eng1", "funclead", "feng"})
+        self.assertEqual(by_group["team"], {"techlead"})          # eng2's team, minus people on the task
+        self.assertNotIn("eng2", {p["u"] for p in order})          # never yourself
+        self.assertIn("e", order[0])                                # e-mail kept for searching
 
     def test_stranger_cannot_post(self):
         t = self.task(self.eng1, creator=self.lead)
@@ -1230,3 +1251,30 @@ class EvaluationTests(TasksTestBase):
         self.client.post(reverse("evaluation_generate"), {
             "form": self.form.pk, "subject": self.pm.pk, "period": "Q4", "test_run": "1"})
         self.assertFalse(EvaluationCampaign.objects.exists())
+
+
+class TaskPageTests(TasksTestBase):
+    def test_status_card_starts_on_current_status(self):
+        t = self.task(self.eng1, creator=self.lead, status="InProgress")
+        self.client.force_login(self.eng1)
+        page = self.client.get(reverse("task_detail", args=[t.id]))
+        self.assertContains(page, '<option value="InProgress" selected>In Progress (current)</option>', html=True)
+        self.assertContains(page, "Current status")
+
+    def test_previous_next_follow_the_list_the_task_was_opened_from(self):
+        a = self.task(self.eng1, creator=self.lead, title="A", end_plan_date=date.today() + timedelta(days=1))
+        b = self.task(self.eng1, creator=self.lead, title="B", end_plan_date=date.today() + timedelta(days=2))
+        c = self.task(self.eng1, creator=self.lead, title="C", end_plan_date=date.today() + timedelta(days=3))
+        self.task(self.eng2, creator=self.lead, title="not mine")
+        self.client.force_login(self.eng1)
+        lst = self.client.get(reverse("missions_list"), {"s_assigned": "finish"})
+        self.assertContains(lst, f'{reverse("task_detail", args=[b.id])}?nav=assigned&amp;s_assigned=finish')
+        page = self.client.get(reverse("task_detail", args=[b.id]), {"nav": "assigned", "s_assigned": "finish"})
+        nav = page.context["nav"]
+        self.assertEqual((nav["position"], nav["total"]), (2, 3))
+        self.assertTrue(nav["prev_url"].startswith(reverse("task_detail", args=[a.id])))
+        self.assertTrue(nav["next_url"].startswith(reverse("task_detail", args=[c.id])))
+        # Remembered after a form post redirects back without the query string.
+        page = self.client.get(reverse("task_detail", args=[c.id]))
+        self.assertEqual(page.context["nav"]["position"], 3)
+        self.assertIsNone(page.context["nav"]["next_url"])

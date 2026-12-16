@@ -245,7 +245,7 @@
                             </thead>
                             <tbody>
                                 {% for task in assigned_tasks_to_me %}
-                                {% include "partials/task_row.html" with mode="assignee" %}
+                                {% include "partials/task_row.html" with mode="assignee" nav_qs=nav.assigned %}
                                 {% endfor %}
                             </tbody>
                         </table>
@@ -314,7 +314,7 @@
                             </thead>
                             <tbody>
                                 {% for task in created_tasks_by_me %}
-                                {% include "partials/task_row.html" with mode="supervisor" %}
+                                {% include "partials/task_row.html" with mode="supervisor" nav_qs=nav.created %}
                                 {% endfor %}
                             </tbody>
                         </table>
@@ -371,7 +371,7 @@
                             </thead>
                             <tbody>
                                 {% for task in forwarded_tasks %}
-                                {% include "partials/task_row.html" with mode="supervisor" %}
+                                {% include "partials/task_row.html" with mode="supervisor" nav_qs=nav.forwarded %}
                                 {% endfor %}
                             </tbody>
                         </table>

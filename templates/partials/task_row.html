@@ -1,8 +1,8 @@
 {# One task row. Context: task, mode ("supervisor" | "assignee"), now, is_task_manager #}
 <tr class="mission-row">
-    <td class="ps-4"><a href="{% url 'task_detail' task.id %}" class="task-no" title="Open task #{{ task.id }}">#{{ task.id }}</a></td>
+    <td class="ps-4"><a href="{% url 'task_detail' task.id %}{% if nav_qs %}?{{ nav_qs }}{% endif %}" class="task-no" title="Open task #{{ task.id }}">#{{ task.id }}</a></td>
     <td>
-        <a href="{% url 'task_detail' task.id %}" class="fw-semibold task-link">{{ task.title|default:"(no title)" }}</a>
+        <a href="{% url 'task_detail' task.id %}{% if nav_qs %}?{{ nav_qs }}{% endif %}" class="fw-semibold task-link">{{ task.title|default:"(no title)" }}</a>
         <span class="badge rounded-pill ms-1 project-chip" title="Project"><i class="fas fa-folder-open me-1"></i>{% if task.project %}{{ task.project.name }}{% else %}General{% endif %}</span>
         {% if mode == "assignee" and task.status == 'Assigned' %}<span class="badge bg-danger ms-1">NEW</span>{% endif %}
         {% if task.status == 'Reopened' %}<span class="badge bg-danger-subtle text-danger border border-danger-subtle ms-1">REOPENED</span>{% endif %}
@@ -105,7 +105,7 @@
                 <i class="fas fa-calendar-days"></i>
             </button>
             {% endif %}
-            <a href="{% url 'task_detail' task.id %}" class="btn btn-sm btn-light" title="Open task page"><i class="fas fa-arrow-right"></i></a>
+            <a href="{% url 'task_detail' task.id %}{% if nav_qs %}?{{ nav_qs }}{% endif %}" class="btn btn-sm btn-light" title="Open task page"><i class="fas fa-arrow-right"></i></a>
         </div>
     </td>
 </tr>

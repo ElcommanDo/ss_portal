@@ -893,7 +893,7 @@ def comment_json(c):
     return {
         "id": c.pk,
         "body": c.body,
-        "html": str(render_comment(c.body, [u.username for u in c.mentions.all()])),
+        "html": str(render_comment(c.body, c.mentions.all())),
         "author": user_brief(c.author) if c.author_id else None,
         "mentions": [user_brief(u) for u in c.mentions.all()],
         "created_at": fmt_dt(c.created_at),

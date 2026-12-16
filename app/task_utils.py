@@ -578,39 +578,100 @@ def decide_reschedule(req, user, approve, note=""):
 # ---------------------------------------------------------------------------
 # Task chat (comments with @mentions)
 # ---------------------------------------------------------------------------
-MENTION_RE = re.compile(r"(?<![\w@])@([\w.\-]+)")
-
-
 def mentionable_users():
     """Everyone who can be @mentioned in a task chat."""
     return CustomUser.objects.filter(is_active=True).order_by("full_name")
 
 
+def _mention_tokens(users):
+    """(lower-case text, user) for every name a mention may use — full name and username, longest first."""
+    tokens = []
+    for u in users:
+        if (u.full_name or "").strip():
+            tokens.append((" ".join(u.full_name.split()).lower(), u))
+        tokens.append((u.username.lower(), u))
+    tokens.sort(key=lambda t: -len(t[0]))
+    return tokens
+
+
+def _is_word(ch):
+    return ch.isalnum() or ch == "_"
+
+
+def scan_mentions(body, users=None):
+    """
+    [(start, end, user)] for every recognised mention in `body`: "@" followed by
+    a person's full name ("@Ahmed Ibrahim") or username ("@aibrahim"),
+    case-insensitive. Text after "@" that matches nobody is not a mention.
+    """
+    text = body or ""
+    low = text.lower()
+    tokens = _mention_tokens(mentionable_users() if users is None else users)
+    found, i = [], 0
+    while True:
+        i = low.find("@", i)
+        if i < 0:
+            break
+        if i > 0 and (_is_word(low[i - 1]) or low[i - 1] == "@"):
+            i += 1
+            continue
+        for tok, user in tokens:
+            end = i + 1 + len(tok)
+            if tok and low.startswith(tok, i + 1) and not (end < len(low) and _is_word(low[end])):
+                found.append((i, end, user))
+                i = end
+                break
+        else:
+            i += 1
+    return found
+
+
 def find_mentions(body):
-    """Active users whose @username appears in `body` (case-insensitive)."""
-    names = {m.rstrip(".-").lower() for m in MENTION_RE.findall(body or "")}
-    names.discard("")
-    if not names:
-        return []
-    q = Q()
-    for n in names:
-        q |= Q(username__iexact=n)
-    return list(CustomUser.objects.filter(is_active=True).filter(q))
+    """The distinct active users mentioned in `body`."""
+    people = {}
+    for _, _, user in scan_mentions(body):
+        people.setdefault(user.pk, user)
+    return list(people.values())
 
 
-def render_comment(body, mentioned_usernames):
-    """Escaped comment text with known @mentions highlighted and line breaks kept."""
-    known = {u.lower() for u in mentioned_usernames}
+def render_comment(body, mentioned):
+    """Escaped comment text with its recognised mentions highlighted and line breaks kept."""
+    text = body or ""
+    parts, pos = [], 0
+    for start, end, _ in scan_mentions(text, list(mentioned)):
+        parts.append(str(escape(text[pos:start])))
+        parts.append(f'<span class="mention">{escape(text[start:end])}</span>')
+        pos = end
+    parts.append(str(escape(text[pos:])))
+    return mark_safe("".join(parts).replace("\n", "<br>"))
 
-    def repl(m):
-        name = m.group(1).rstrip(".-")
-        tail = m.group(1)[len(name):]
-        if name.lower() in known:
-            return f'<span class="mention">@{name}</span>{tail}'
-        return m.group(0)
 
-    html = MENTION_RE.sub(repl, str(escape(body or "")))
-    return mark_safe(html.replace("\n", "<br>"))
+def mention_candidates(task, viewer):
+    """
+    People for the mention picker, in this order: those on the task (creator,
+    assignee, whoever distributed or forwarded it, chat writers, people who
+    logged time on it), then the viewer's team, then everyone else.
+    Returns [{"id", "n" (name), "u" (username), "e" (e-mail), "g" (group)}].
+    """
+    from .models import TaskActivity, TaskComment, TimesheetEntry
+    on_task = [task.created_by_id, task.employee_id, task.distributed_by_id]
+    on_task += list(TaskActivity.objects.filter(task=task).filter(
+        Q(kind="distributed") | Q(kind="comment", message__startswith="Transferred from")
+    ).values_list("author_id", flat=True))
+    on_task += list(TaskComment.objects.filter(task=task).values_list("author_id", flat=True))
+    on_task += list(TimesheetEntry.objects.filter(task=task).values_list("user_id", flat=True))
+    on_task = set(filter(None, on_task))
+    out = {"task": [], "team": [], "others": []}
+    for u in mentionable_users().exclude(pk=viewer.pk):
+        if u.pk in on_task:
+            group = "task"
+        elif viewer.team_id and u.team_id == viewer.team_id:
+            group = "team"
+        else:
+            group = "others"
+        out[group].append({"id": u.pk, "n": " ".join((u.full_name or u.username).split()),
+                           "u": u.username, "e": u.email or "", "g": group})
+    return out["task"] + out["team"] + out["others"]
 
 
 def task_participants(task):
