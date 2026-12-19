@@ -310,7 +310,7 @@ def hours_between(start, end):
     """Hours between two times on the same day.
     Returned as float exactly like views.timesheet_create / timesheet_update, so the
     stored value (e.g. 2.3333 for 2h20m) is identical to an entry made on the portal."""
-    delta = datetime.combine(date.today(), end) - datetime.combine(date.today(), start)
+    delta = datetime.combine(timezone.localdate(), end) - datetime.combine(timezone.localdate(), start)
     return delta.total_seconds() / 3600.0
 
 
@@ -740,7 +740,7 @@ def entry_detail(request, pk):
 @api_view(["GET"])
 def my_kpi(request):
     """views.MyKPIView"""
-    today = date.today()
+    today = timezone.localdate()
     year = int_or_none(request.GET.get("year")) or today.year
     qm = int_or_none(request.GET.get("quarter_month")) or web.get_current_quarter_month()
     if qm not in (3, 6, 9, 12):
@@ -1200,7 +1200,7 @@ def vacations(request):
     d = parse_iso_date(request.GET.get("date"), "date", required=False)
     if d:
         qs = qs.filter(date=d)
-    today = date.today()
+    today = timezone.localdate()
     data = paginate(request, qs, vacation_json)
     data["vacations_this_month"] = base.filter(date__year=today.year, date__month=today.month).count()
     data["pending_count"] = base.filter(status="pending").count()
@@ -1779,7 +1779,7 @@ UTIL_EXCLUDE = Q(role__in=["top-manager", "project-manager", "admin", "ceo", "de
 
 
 def _util_dates(request, default_all=True):
-    end_date = datetime.now().date()
+    end_date = timezone.localdate()
     s, e = request.GET.get("start_date"), request.GET.get("end_date")
     if s and e:
         return parse_iso_date(s, "start_date"), parse_iso_date(e, "end_date")

@@ -1,4 +1,5 @@
 import datetime
+from django.utils import timezone
 from django.core.management.base import BaseCommand
 from django.contrib.auth import get_user_model
 from app.models import KPITemplate, EmployeeKPI
@@ -9,7 +10,7 @@ class Command(BaseCommand):
     help = 'Automatically opens KPI sheets at the BEGINNING of each quarter so managers can edit them throughout the period.'
 
     def handle(self, *args, **options):
-        today = datetime.date.today()
+        today = timezone.localdate()
         year = today.year
         
         # Determine the quarter month target

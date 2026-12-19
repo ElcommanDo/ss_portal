@@ -75,8 +75,8 @@ def login_request(request):
 @login_required
 def home(request):
     return render(request, 'dashboard.html', {
-        "current_year": datetime.now().year,
-         "current_month": datetime.now().month,
+        "current_year": timezone.localtime().year,
+         "current_month": timezone.localtime().month,
 
     })
 
@@ -156,7 +156,7 @@ def timesheet_update(request, pk):
         # =========================
         # Prevent future dates
         # =========================
-        if new_work_date > date.today():
+        if new_work_date > timezone.localdate():
             messages.error(
                 request,
                 "You cannot select a future date."
@@ -225,12 +225,12 @@ def timesheet_update(request, pk):
         if ts.time_start and ts.time_end:
 
             t1 = datetime.combine(
-                date.today(),
+                timezone.localdate(),
                 ts.time_start
             )
 
             t2 = datetime.combine(
-                date.today(),
+                timezone.localdate(),
                 ts.time_end
             )
 
@@ -607,8 +607,8 @@ import os
 def timesheet_dashboard(request):
     user = request.user
     context = {
-          "current_year": datetime.now().year,
-         "current_month": datetime.now().month,
+          "current_year": timezone.localtime().year,
+         "current_month": timezone.localtime().month,
 
     }
     import random  
@@ -1578,7 +1578,7 @@ HOURS_PER_DAY = 8
 
 def get_date_range(period, start_date_str, end_date_str):
     """Calculates start and end dates based on period string or custom dates."""
-    today = date.today()
+    today = timezone.localdate()
     start_date = None
     end_date = None
 
@@ -3031,7 +3031,7 @@ def export_man_days_pdf(request):
     context = {
         'entries': refined_entries,
         'totals': totals,
-        'today': datetime.now(),
+        'today': timezone.localtime(),
         'server_url': server_url.rstrip('/'),
         'applied_filter': work_location, # Useful if you want to display the filter type in the PDF header
     }
@@ -3042,7 +3042,7 @@ def export_man_days_pdf(request):
     html = HTML(string=html_string, base_url=request.build_absolute_uri())
     
     response = HttpResponse(content_type='application/pdf')
-    response['Content-Disposition'] = f'attachment; filename="Man_Days_Report_{datetime.now().strftime("%Y%m%d")}.pdf"'
+    response['Content-Disposition'] = f'attachment; filename="Man_Days_Report_{timezone.localtime().strftime("%Y%m%d")}.pdf"'
     response.write(html.write_pdf())
     return response
 from django.db.models import Sum, Q, Max
@@ -3457,7 +3457,7 @@ def export_last_timesheet_pdf(request):
 
     context = {
         'entries': refined_entries,
-        'today': datetime.now(),
+        'today': timezone.localtime(),
         'server_url': request.build_absolute_uri('/').rstrip('/'),
         'total_employees': len(refined_entries),
         'week_start': week_start,
@@ -3472,7 +3472,7 @@ def export_last_timesheet_pdf(request):
 
     response = HttpResponse(content_type='application/pdf')
     response['Content-Disposition'] = (
-        f'attachment; filename="Last_Timesheet_Report_{datetime.now().strftime("%Y%m%d")}.pdf"'
+        f'attachment; filename="Last_Timesheet_Report_{timezone.localtime().strftime("%Y%m%d")}.pdf"'
     )
     response.write(html.write_pdf())
     return response
@@ -4091,7 +4091,7 @@ class ManagementRequiredMixin(UserPassesTestMixin):
 
 # Helper function لمعرفة ربع السنة الحالي بناءً على تاريخ اليوم
 def get_current_quarter_month():
-    today = date.today()
+    today = timezone.localdate()
     if today.month in [1, 2, 3]:
         return 3
     elif today.month in [4, 5, 6]:
@@ -4176,14 +4176,14 @@ class EmployeeKPIListView(LoginRequiredMixin, ManagementRequiredMixin, ListView)
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
-        context["current_year"] = date.today().year
+        context["current_year"] = timezone.localdate().year
         context["current_quarter_month"] = get_current_quarter_month()
         context['all_employees'] = CustomUser.objects.filter(username__in=['abd.mon.sh', 'afarouk', 'semad', 'amustafa']).order_by('full_name')
         return context
 
 class KPIReportPDFView(LoginRequiredMixin, ManagementRequiredMixin, View):
     def get(self, request, *args, **kwargs):
-        year = int(request.GET.get('year', date.today().year))
+        year = int(request.GET.get('year', timezone.localdate().year))
         quarter_month = int(request.GET.get('quarter_month', get_current_quarter_month()))
         quarter_label = get_quarter_label(quarter_month)
 
@@ -4198,7 +4198,7 @@ class KPIReportPDFView(LoginRequiredMixin, ManagementRequiredMixin, View):
             'year': year,
             'quarter_label': quarter_label,
             'quarter_month': quarter_month,
-            'report_date': datetime.now(),
+            'report_date': timezone.localtime(),
             'employees': [
                 {
                     'full_name': emp.full_name or emp.username,
@@ -4216,7 +4216,7 @@ class KPIReportPDFView(LoginRequiredMixin, ManagementRequiredMixin, View):
        
 class SendKPIReportEmailView(LoginRequiredMixin, ManagementRequiredMixin, View):
     def post(self, request, *args, **kwargs):
-        year = int(request.POST.get('year', date.today().year))
+        year = int(request.POST.get('year', timezone.localdate().year))
         quarter_month = int(request.POST.get('quarter_month', get_current_quarter_month()))
         employee_ids = request.POST.getlist('employees')
 
@@ -4238,7 +4238,7 @@ class SendKPIReportEmailView(LoginRequiredMixin, ManagementRequiredMixin, View):
             'year': year,
             'quarter_label': quarter_label,
             'quarter_month': quarter_month,
-            'report_date': datetime.now(),
+            'report_date': timezone.localtime(),
             'employees': [
                 {
                     'full_name': emp.full_name or emp.username,
@@ -4264,7 +4264,7 @@ class SendKPIReportEmailView(LoginRequiredMixin, ManagementRequiredMixin, View):
                 'employee': employee,
                 'year': year,
                 'quarter_label': quarter_label,
-                'report_date': datetime.now(),
+                'report_date': timezone.localtime(),
                 'total_employees_in_report': len(report_context['employees']),
             }
 
@@ -4299,7 +4299,7 @@ class EmployeeKPIDetailView(LoginRequiredMixin, AdminRequiredMixin, DetailView):
     pk_url_kwarg = 'employee_id'
 
     def dispatch(self, request, *args, **kwargs):
-        self.year = kwargs.get('year', date.today().year)
+        self.year = kwargs.get('year', timezone.localdate().year)
         self.quarter_month = kwargs.get('quarter_month', get_current_quarter_month())
         return super().dispatch(request, *args, **kwargs)
 
@@ -4345,7 +4345,7 @@ class EmployeeKPIDetailView(LoginRequiredMixin, AdminRequiredMixin, DetailView):
     def get_quarter_choices(self):
         # بناء قائمة بالـ 4 ربع سنويات الأخيرة المتاحة للفلترة بشكل منسق مرن
         choices = []
-        current_y = date.today().year
+        current_y = timezone.localdate().year
         quarters = [3, 6, 9, 12]
         
         for y in [current_y, current_y - 1]:
@@ -4374,7 +4374,7 @@ class MyKPIView(LoginRequiredMixin, ListView):
     template_name = 'kpi/my_kpi.html'
     
     def dispatch(self, request, *args, **kwargs):
-        self.year = kwargs.get('year', date.today().year)
+        self.year = kwargs.get('year', timezone.localdate().year)
         self.quarter_month = kwargs.get('quarter_month', get_current_quarter_month())
         return super().dispatch(request, *args, **kwargs)
     
@@ -4608,7 +4608,7 @@ def vacation_requests(request):
     page_number = request.GET.get('page')
     page_obj = paginator.get_page(page_number)
 
-    today = date.today()
+    today = timezone.localdate()
     vacations_this_month = base_queryset.filter(
         date__year=today.year,
         date__month=today.month
@@ -4922,7 +4922,7 @@ def get_workdays(start_date, end_date, user=None):
 
 def utilization_report(request):
     """CEO Utilization Report - Shows ALL data by default"""
-    end_date = datetime.now().date()
+    end_date = timezone.localdate()
 
     # ==================== DEFAULT = ALL DATA (first load) ====================
     start_date_str = request.GET.get('start_date')
@@ -5338,7 +5338,7 @@ def export_monthly_man_days_pdf(request):
     server_url = request.build_absolute_uri('/').rstrip('/')
     context = {
         'entries': refined_entries,
-        'today': datetime.now(),
+        'today': timezone.localtime(),
         'server_url': server_url,
         'month_name': "Full Year" if is_full_year and user_pk else calendar.month_name[month] if not is_full_year else calendar.month_name[today.month],
         'year': year,
