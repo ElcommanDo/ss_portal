@@ -26,7 +26,7 @@ from .models import (Assignement, CustomUser, GoogleCalendarLink, Notification, 
                      TaskActivity)
 from .task_utils import (
     NOTE_REQUIRED_STATUSES, absolute_url, add_comment, can_manage_tasks, can_reschedule_task,
-    can_supervise_task, can_view_task, change_status, decide_reschedule, distribute_task, grouped_members,
+    can_supervise_task, can_view_task, change_status, parse_status_date, decide_reschedule, distribute_task, grouped_members,
     log_activity, mention_candidates, notify, notify_creator, on_status_change, render_comment,
     reschedule_approver, reschedule_needs_approval, send_assignment, set_tentative, status_options,
     submit_reschedule, sync_calendar, team_leader_of, visible_employees, visible_teams,
@@ -411,7 +411,8 @@ def task_set_status(request, task_id):
     user = request.user
     new_status = request.POST.get("status") or ""
     try:
-        old_status = change_status(task, user, new_status, request.POST.get("note"))
+        old_status = change_status(task, user, new_status, request.POST.get("note"),
+                                   effective_at=parse_status_date(request.POST.get("status_at")))
     except PermissionError as exc:
         messages.error(request, str(exc))
         return redirect("task_detail", task_id=task.pk)

@@ -17,7 +17,7 @@
     .pager .pos { font-size: .8rem; color: #64748b; white-space: nowrap; }
     .side-sticky { position: sticky; top: 84px; }
     .cur-status { display: flex; align-items: center; justify-content: space-between; gap: .5rem; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: .55rem .8rem; margin-bottom: .8rem; }
-    .timeline { position: relative; padding-left: 1.5rem; max-height: 420px; overflow-y: auto; }
+    .timeline { position: relative; padding-left: 1.5rem; max-height: 640px; overflow-y: auto; }
     .timeline::before { content: ""; position: absolute; left: .45rem; top: .3rem; bottom: .3rem; width: 2px; background: #e2e8f0; }
     .tl-item { position: relative; margin-bottom: 1rem; }
     .tl-dot { position: absolute; left: -1.38rem; top: .25rem; width: 12px; height: 12px; border-radius: 50%; border: 2px solid #fff; box-shadow: 0 0 0 2px #cbd5e1; }
@@ -90,7 +90,7 @@
                     <div class="d-flex flex-wrap gap-2 align-items-center">
                         <span class="badge rounded-pill fw-semibold" style="background:#eef2ff;color:#4338ca;border:1px solid #c7d2fe;"><i class="fas fa-folder-open me-1"></i>{% if task.project %}{{ task.project.name }}{% else %}General{% endif %}</span>
                         <span class="badge {% if task.status == 'Assigned' %}bg-warning text-dark{% elif task.status == 'InProgress' %}bg-info{% elif task.status == 'Reopened' or task.status == 'Cancelled' %}bg-danger{% elif task.status == 'Closed' %}bg-secondary{% elif task.status == 'Pending' %}bg-light text-dark border{% else %}bg-success{% endif %}">{{ task.get_status_display }}</span>
-                        {% if task.deadline < now and task.status != 'Completed' and task.status != 'Closed' %}<span class="badge bg-danger">OVERDUE</span>{% endif %}
+                        {% include "partials/timing_tag.html" %}
                         <span class="badge bg-light text-dark border text-uppercase">{{ task.priority }} priority</span>
                         {% if pending_request %}<span class="badge bg-warning text-dark"><i class="fas fa-hourglass-half me-1"></i>Reschedule requested</span>{% endif %}
                         {% if task.is_tentative %}<span class="badge" style="background:#f3e8ff;color:#7e22ce;border:1px solid #e9d5ff;"><i class="fas fa-clock me-1"></i>Tentative dates</span>{% endif %}
@@ -117,6 +117,9 @@
                             {% csrf_token %}<input type="hidden" name="status" value="Completed"><input type="hidden" name="next" value="{{ request.path }}">
                             <button class="btn btn-success rounded-pill px-4"><i class="fas fa-check me-1"></i>Mark Complete</button>
                         </form>
+                        {% endif %}
+                        {% if task.status != 'Closed' %}
+                        <a href="{% url 'add_timesheet' %}?task={{ task.id }}" class="btn btn-outline-primary rounded-pill px-3" title="Open the timesheet form with this task's project and title filled in"><i class="fas fa-stopwatch me-1"></i>Log time</a>
                         {% endif %}
                     {% endif %}
                     {% if can_reschedule and task.status != 'Closed' %}
@@ -146,7 +149,7 @@
                 <div><div class="td-label">Assigned to</div><div class="td-value">{{ task.employee.full_name }}</div></div>
                 <div><div class="td-label">Team</div><div class="td-value">{{ task.team.title|default:task.employee.team.title|default:"—" }}</div></div>
                 <div><div class="td-label">Created by</div><div class="td-value">{{ task.created_by.full_name }}</div></div>
-                <div><div class="td-label">Planned</div><div class="td-value">{{ task.start_plan_date|date:"d M"|default:"—" }} → <span class="{% if task.deadline < now and task.status != 'Completed' and task.status != 'Closed' %}text-danger{% endif %}">{% if task.end_plan_date %}{{ task.end_plan_date|date:"d M Y" }}{% else %}{{ task.deadline|date:"d M Y"|default:"—" }}{% endif %}</span></div></div>
+                <div><div class="td-label">Planned</div><div class="td-value">{{ task.start_plan_date|date:"d M"|default:"—" }} → <span class="{% if task.timing == 'late' %}text-danger{% endif %}">{% if task.end_plan_date %}{{ task.end_plan_date|date:"d M Y" }}{% else %}{{ task.deadline|date:"d M Y"|default:"—" }}{% endif %}</span></div></div>
                 <div><div class="td-label">Actual</div><div class="td-value">{{ task.actual_start_date|date:"d M"|default:"—" }} → {{ task.actual_end_date|date:"d M Y"|default:"—" }}</div></div>
                 <div><div class="td-label">Hours logged</div><div class="td-value text-primary">{{ total_hours }}h <span class="text-muted fw-normal small">· {{ people_count }} {{ people_count|pluralize:"person,people" }}</span></div></div>
             </div>
@@ -238,6 +241,7 @@
                         <div class="d-flex gap-2 flex-wrap">
                             <span class="chip"><strong class="text-primary">{{ total_hours }}h</strong> total</span>
                             <span class="chip"><strong>{{ entries_count }}</strong> entr{{ entries_count|pluralize:"y,ies" }}</span>
+                            {% if is_assignee and task.status != 'Closed' %}<a href="{% url 'add_timesheet' %}?task={{ task.id }}" class="btn btn-sm btn-primary rounded-pill px-3"><i class="fas fa-plus me-1"></i>Log time</a>{% endif %}
                         </div>
                     </div>
                     {% if by_member %}
@@ -272,6 +276,35 @@
                     {% endif %}
                 </div>
             </div>
+
+            <div class="card td-card shadow-sm mt-4" id="history">
+                <div class="card-body p-4">
+                    <h5 class="fw-bold mb-3"><i class="fas fa-clock-rotate-left me-2 text-primary"></i>History <span class="badge rounded-pill bg-primary-subtle text-primary fs-6 align-middle">{{ activities|length }}</span></h5>
+                    <div class="timeline">
+                        {% for a in activities %}
+                        <div class="tl-item">
+                            <span class="tl-dot" style="background: {% if a.kind == 'reopen' or a.kind == 'reschedule_rejected' %}#ef4444{% elif a.kind == 'reschedule' %}#3b82f6{% elif a.kind == 'reschedule_request' %}#f59e0b{% elif a.kind == 'routed' or a.kind == 'distributed' %}#8b5cf6{% elif a.kind == 'status' or a.kind == 'closed' %}#10b981{% elif a.kind == 'timesheet' %}#0ea5e9{% elif a.kind == 'created' %}#0f172a{% elif a.kind == 'tentative' %}#a855f7{% elif a.kind == 'calendar' %}#16a34a{% else %}#94a3b8{% endif %};"></span>
+                            <div class="d-flex justify-content-between flex-wrap gap-2">
+                                <div class="fw-bold">{{ a.get_kind_display }}{% if a.kind == 'reschedule' or a.kind == 'reschedule_request' or a.kind == 'reschedule_rejected' or a.kind == 'status' or a.kind == 'distributed' or a.kind == 'tentative' %}: {{ a.old_value }} <i class="fas fa-arrow-right mx-1 text-muted small"></i> {{ a.new_value }}{% endif %}</div>
+                                <div class="text-muted small text-nowrap">{{ a.author.full_name|default:"System" }} · {% if a.backdated %}{{ a.effective_at|date:"Y-m-d H:i" }}{% else %}{{ a.created_at|date:"Y-m-d H:i" }}{% endif %}</div>
+                            </div>
+                            {% if a.message %}<div class="small mt-1" style="white-space: pre-wrap;">{{ a.message }}</div>{% endif %}
+                            {% if a.backdated %}<div class="small mt-1" style="color:#b45309;"><i class="fas fa-clock-rotate-left me-1"></i>Changed on {{ a.effective_at|date:"Y-m-d H:i" }} · entered on {{ a.created_at|date:"Y-m-d H:i" }}</div>{% endif %}
+                        </div>
+                        {% endfor %}
+                        {% if not has_created_entry %}
+                        <div class="tl-item">
+                            <span class="tl-dot" style="background:#0f172a;"></span>
+                            <div class="d-flex justify-content-between flex-wrap gap-2">
+                                <div class="fw-bold">Created</div>
+                                <div class="text-muted small">{{ task.created_by.full_name }} · {{ task.created_at|date:"Y-m-d H:i" }}</div>
+                            </div>
+                            <div class="small mt-1">Created by {{ task.created_by.full_name }}{% if not activities %} and assigned to {{ task.employee.full_name }}{% endif %}.</div>
+                        </div>
+                        {% endif %}
+                    </div>
+                </div>
+            </div>
         </div>
 
         <!-- Side column: status, distribute, details, history -->
@@ -294,6 +327,10 @@
                                 {% endfor %}
                             </select>
                             <div class="small mb-2" id="statusChange" hidden></div>
+                            <label for="statusAt" class="td-label mb-1">Status date <span class="text-muted text-lowercase fw-normal">(when it really changed)</span></label>
+                            <input type="datetime-local" name="status_at" id="statusAt" class="form-control mb-1"
+                                   min="{{ task.created_at|date:'Y-m-d\TH:i' }}" max="{{ now|date:'Y-m-d\TH:i' }}" value="{{ now|date:'Y-m-d\TH:i' }}" data-now="{{ now|date:'Y-m-d\TH:i' }}">
+                            <div class="small text-muted mb-2" id="statusAtHint">Now. Pick an earlier time if you forgot to update it on time — the actual dates use this, not today.</div>
                             <label for="statusNote" class="td-label mb-1">Notes <span id="noteHint" class="text-muted text-lowercase fw-normal">(optional)</span></label>
                             <textarea name="note" id="statusNote" rows="3" class="form-control mb-3" maxlength="2000" placeholder="What changed, what's blocking, what's next…"></textarea>
                             <button class="btn btn-primary rounded-pill w-100" id="statusBtn" disabled><i class="fas fa-check me-1"></i>Update status</button>
@@ -331,29 +368,6 @@
                     </div>
                 </div>
 
-                <div class="card td-card shadow-sm mb-4">
-                    <div class="card-body p-4">
-                        <h6 class="fw-bold mb-3"><i class="fas fa-clock-rotate-left me-2 text-primary"></i>History</h6>
-                        <div class="timeline">
-                            {% for a in activities %}
-                            <div class="tl-item">
-                                <span class="tl-dot" style="background: {% if a.kind == 'reopen' or a.kind == 'reschedule_rejected' %}#ef4444{% elif a.kind == 'reschedule' %}#3b82f6{% elif a.kind == 'reschedule_request' %}#f59e0b{% elif a.kind == 'routed' or a.kind == 'distributed' %}#8b5cf6{% elif a.kind == 'status' or a.kind == 'closed' %}#10b981{% elif a.kind == 'timesheet' %}#0ea5e9{% elif a.kind == 'created' %}#0f172a{% elif a.kind == 'tentative' %}#a855f7{% elif a.kind == 'calendar' %}#16a34a{% else %}#94a3b8{% endif %};"></span>
-                                <div class="small fw-bold">{{ a.get_kind_display }}{% if a.kind == 'reschedule' or a.kind == 'reschedule_request' or a.kind == 'reschedule_rejected' or a.kind == 'status' or a.kind == 'distributed' or a.kind == 'tentative' %}: {{ a.old_value }} → {{ a.new_value }}{% endif %}</div>
-                                {% if a.message %}<div class="small" style="white-space: pre-wrap;">{{ a.message }}</div>{% endif %}
-                                <div class="text-muted" style="font-size:.72rem;">{{ a.author.full_name|default:"System" }} · {{ a.created_at|date:"Y-m-d H:i" }}</div>
-                            </div>
-                            {% endfor %}
-                            {% if not has_created_entry %}
-                            <div class="tl-item">
-                                <span class="tl-dot" style="background:#0f172a;"></span>
-                                <div class="small fw-bold">Created</div>
-                                <div class="small">Created by {{ task.created_by.full_name }}{% if not activities %} and assigned to {{ task.employee.full_name }}{% endif %}.</div>
-                                <div class="text-muted" style="font-size:.72rem;">{{ task.created_by.full_name }} · {{ task.created_at|date:"Y-m-d H:i" }}</div>
-                            </div>
-                            {% endif %}
-                        </div>
-                    </div>
-                </div>
             </div>
         </div>
     </div>
@@ -414,6 +428,16 @@ document.addEventListener("DOMContentLoaded", function () {
         };
         sel.addEventListener("change", refresh);
         refresh();
+        // Status date: the server's "now" (not this computer's clock), never later than now.
+        const at = document.getElementById("statusAt"), atHint = document.getElementById("statusAtHint");
+        const nowStr = at.dataset.now;
+        at.addEventListener("change", () => {
+            const back = at.value && at.value < nowStr;
+            atHint.innerHTML = back ? '<span style="color:#b45309"><i class="fas fa-clock-rotate-left me-1"></i>Backdated — the history shows when it really changed and when you entered it.</span>'
+                                    : "Now. Pick an earlier time if you forgot to update it on time — the actual dates use this, not today.";
+        });
+        // Left on "now" (or emptied): send nothing, so the server stamps the exact time.
+        form.addEventListener("submit", () => { if (!at.value || at.value >= nowStr) at.value = ""; });
     }
 
     // ---- Task chat ----

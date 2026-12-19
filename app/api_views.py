@@ -57,7 +57,7 @@ from .models import (
 from .utils import get_priority_color, get_status_color
 from .task_utils import (
     add_comment,
-    change_status,
+    change_status, parse_status_date,
     render_comment,
     status_options,
     absolute_url,
@@ -252,6 +252,7 @@ def mission_json(m, now=None):
         "actual_start": fmt_d(m.actual_start_date),
         "actual_finish": fmt_d(m.actual_end_date),
         "is_overdue": bool(m.deadline and m.deadline < now and status not in ("completed", "closed")),
+        "timing": m.timing,  # "late" | "in_time" | "not_due" | null
         "created_at": fmt_dt(m.created_at),
         "updated_at": fmt_dt(m.updated_at),
         "employee": user_brief(m.employee),
@@ -922,7 +923,8 @@ def mission_set_status(request, pk):
     m = get_object_or_404(Assignement.objects.select_related("employee", "created_by", "project"), pk=pk)
     data = read_json(request)
     try:
-        change_status(m, request.user, data.get("status") or "", data.get("note"))
+        change_status(m, request.user, data.get("status") or "", data.get("note"),
+                      effective_at=parse_status_date(data.get("status_at")))
     except PermissionError as exc:
         raise ApiError(str(exc), 403)
     except ValueError as exc:

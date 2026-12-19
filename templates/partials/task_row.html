@@ -45,15 +45,12 @@
         <div class="meta" title="Created at">{{ task.created_at|date:"Y-m-d H:i" }}</div>
     </td>
     <td class="small">{{ task.start_plan_date|date:"Y-m-d"|default:"—" }}</td>
-    <td class="small {% if task.deadline < now and task.status != 'Completed' and task.status != 'Closed' %}text-danger fw-bold{% endif %}">
+    <td class="small {% if task.timing == 'late' %}text-danger fw-bold{% endif %}">
         {% if task.end_plan_date %}{{ task.end_plan_date|date:"Y-m-d" }}{% else %}{{ task.deadline|date:"Y-m-d" }}{% endif %}
     </td>
-    <td>
-        {% if task.deadline < now and task.status != 'Completed' and task.status != 'Closed' %}
-            <span class="badge badge-overdue-static">{% if mode == "assignee" %}OVERDUE{% else %}LATE{% endif %}</span>
-        {% else %}
-            <span class="badge {% if task.status == 'Assigned' %}bg-warning text-dark{% elif task.status == 'InProgress' %}bg-info{% elif task.status == 'Reopened' or task.status == 'Cancelled' %}bg-danger{% elif task.status == 'Closed' %}bg-secondary{% elif task.status == 'Pending' %}bg-light text-dark border{% else %}bg-success{% endif %}">{{ task.get_status_display }}</span>
-        {% endif %}
+    <td class="text-nowrap">
+        <span class="badge {% if task.status == 'Assigned' %}bg-warning text-dark{% elif task.status == 'InProgress' %}bg-info{% elif task.status == 'Reopened' or task.status == 'Cancelled' %}bg-danger{% elif task.status == 'Closed' %}bg-secondary{% elif task.status == 'Pending' %}bg-light text-dark border{% else %}bg-success{% endif %}">{{ task.get_status_display }}</span>
+        <div class="mt-1">{% include "partials/timing_tag.html" %}</div>
     </td>
     <td class="text-end pe-4">
         <div class="d-inline-flex flex-wrap gap-1 justify-content-end">

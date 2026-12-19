@@ -3,7 +3,7 @@ Shared helpers for the Tasks feature: who can see whom, team grouping,
 task permissions and notifications (in-app + e-mail).
 """
 import re
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 
 from django.conf import settings
 from django.core.mail import send_mail
@@ -313,10 +313,15 @@ def distribute_task(task, actor, new_employee):
 # ---------------------------------------------------------------------------
 # Status changes, timesheets, edits — always reported to the task creator
 # ---------------------------------------------------------------------------
-def on_status_change(task, actor, old_status, note=""):
+def on_status_change(task, actor, old_status, note="", effective_at=None):
     """Log the change and e-mail + notify the task's creator (no fixed extra recipients)."""
     old_label = dict(Assignement.STATUS_CHOICES).get(old_status, old_status)
-    log_activity(task, actor, "status", note or "", old_label, task.get_status_display())
+    act = log_activity(task, actor, "status", note or "", old_label, task.get_status_display())
+    if effective_at is not None:
+        act.effective_at = effective_at
+        act.save(update_fields=["effective_at"])
+    when = (f" It changed on {timezone.localtime(effective_at):%d %b %Y, %H:%M} (entered later)."
+            if act.backdated else "")
     creator = task.created_by
     if creator is None or creator.pk == actor.pk:
         return None
@@ -333,10 +338,10 @@ def on_status_change(task, actor, old_status, note=""):
         "body": task.body,
         "updated_at": timezone.localtime(task.updated_at).strftime("%d %B %Y at %I:%M %p"),
         "mission_detail_url": absolute_url(task_path(task)),
-        "note": note,
+        "note": note + (("\n" if note else "") + when.strip() if when else ""),
     })
     return notify(creator, f"{_name(actor)} set “{task.display_title}” to {task.get_status_display()}",
-                  f"Status changed from {old_label} to {task.get_status_display()}."
+                  f"Status changed from {old_label} to {task.get_status_display()}.{when}"
                   + (f" Notes: {note}" if note else ""),
                   url=task_path(task), task=task, email_html=html,
                   email_subject=f"🚀 Task Status Updated - {task.display_title}")
@@ -358,14 +363,44 @@ def status_options(user, task):
             if supervisor or value not in SUPERVISOR_ONLY_STATUSES]
 
 
-def change_status(task, actor, new_status, note=""):
+def parse_status_date(value):
+    """'2026-12-17T14:30' (datetime-local) or '2026-12-17' -> aware datetime, or None when empty."""
+    from django.utils.dateparse import parse_date, parse_datetime
+    value = (value or "").strip()
+    if not value:
+        return None
+    dt = parse_datetime(value)
+    if dt is None:
+        d = parse_date(value)
+        if d is None:
+            raise ValueError("The status date is not a valid date.")
+        dt = datetime.combine(d, time(12, 0))
+    if timezone.is_naive(dt):
+        dt = timezone.make_aware(dt)
+    return dt
+
+
+def change_status(task, actor, new_status, note="", effective_at=None):
     """
     Move a task to `new_status` with an optional note (required for some
     statuses). Sets the actual dates / closed fields, logs it in the history,
     tells the creator and (when someone else changed it) the assignee.
+    `effective_at` is when the change really happened (past only) — for people
+    who update the status late; the actual dates follow it, not the click.
     Raises PermissionError / ValueError. Returns the old status.
     """
     note = (note or "").strip()
+    now = timezone.now()
+    if effective_at is None:
+        effective_at = now
+    if effective_at > now + timedelta(minutes=2):
+        raise ValueError("The status date cannot be in the future.")
+    if task.created_at and effective_at < task.created_at - timedelta(minutes=1):
+        raise ValueError(f"The status date cannot be before the task was created "
+                         f"({timezone.localtime(task.created_at):%d %b %Y %H:%M}).")
+    eff_day = timezone.localtime(effective_at).date()
+    if new_status == "Completed" and task.actual_start_date and eff_day < task.actual_start_date:
+        raise ValueError(f"The completion date cannot be before the work started ({task.actual_start_date:%d %b %Y}).")
     allowed = dict(status_options(actor, task))
     if new_status not in dict(Assignement.STATUS_CHOICES):
         raise ValueError("Unknown status.")
@@ -378,7 +413,7 @@ def change_status(task, actor, new_status, note=""):
         raise ValueError(f"Please write a note explaining why the task is set to {label}.")
 
     old_status = task.status
-    today = timezone.localdate()
+    today = eff_day
     task.status = new_status
     if new_status == "InProgress" and not task.actual_start_date:
         task.actual_start_date = today
@@ -386,7 +421,7 @@ def change_status(task, actor, new_status, note=""):
         task.actual_end_date = today
     if new_status == "Closed":
         task.closed_by = actor
-        task.closed_at = timezone.now()
+        task.closed_at = effective_at
     elif old_status == "Closed":
         task.closed_by = None
         task.closed_at = None
@@ -394,7 +429,7 @@ def change_status(task, actor, new_status, note=""):
         task.actual_end_date = None  # back to open work
     task.save()
 
-    on_status_change(task, actor, old_status, note)
+    on_status_change(task, actor, old_status, note, effective_at=effective_at)
     if task.employee_id not in (actor.pk, task.created_by_id):
         rows = [("Changed by", _name(actor)), ("Old status", dict(Assignement.STATUS_CHOICES).get(old_status, old_status)),
                 ("New status", task.get_status_display())] + ([("Notes", note)] if note else [])

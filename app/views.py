@@ -375,6 +375,8 @@ def timesheet_create(request):
             if linked_task is not None:
                 on_timesheet_logged(obj, request.user)
             messages.success(request, "Timesheet entry saved successfully!")
+            if linked_task is not None and request.POST.get("back_to_task"):
+                return redirect('task_detail', task_id=linked_task.pk)
             return redirect('home')
 
         except Exception as e:
@@ -384,8 +386,14 @@ def timesheet_create(request):
         employee=request.user
     ).exclude(status='Closed').select_related('project').order_by('-created_at')
 
+    # Opened from a task page ("Log time"): fill in what the task already tells us.
+    from_task = my_open_tasks.filter(pk=request.GET.get("task") or 0).first() if request.GET.get("task") else None
+    projects = list(projects)
+    if from_task and from_task.project and from_task.project not in projects:
+        projects.append(from_task.project)  # the task's project, even if it is not one of "my" projects
+
     context = {'projects': projects, 'today': timezone.localdate(), 'my_open_tasks': my_open_tasks,
-               'activity_types': models.ActivityType.objects.filter(is_active=True)}
+               'activity_types': models.ActivityType.objects.filter(is_active=True), 'from_task': from_task}
     return render(request, 'add_timesheet.html', context)
 
 # @login_required
@@ -4874,82 +4882,6 @@ def re_extract_skills(request, user_id):
         return JsonResponse({'status': 'error', 'message': str(e)})
 
 
-from django.shortcuts import render
-from django.http import StreamingHttpResponse
-from django.views.decorators.csrf import csrf_exempt
-import json
-from groq import Groq
-import os
-
-# Initialize Groq client
-client = Groq(api_key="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")
-
-
-@csrf_exempt
-def ask_groq(request):
-    if request.method == 'POST':
-        try:
-            data = json.loads(request.body)
-            user_message = data.get('message', '').strip()
-
-            if not user_message:
-                return StreamingHttpResponse(
-                    "data: " + json.dumps({"content": "Please type a message."}) + "\n\n",
-                    content_type='text/event-stream'
-                )
-
-            def stream_response():
-                try:
-                    completion = client.chat.completions.create(
-                        model="llama-3.3-70b-versatile",
-                        messages=[
-                            {"role": "system", "content": "You are a helpful, friendly, and concise assistant."},
-                            {"role": "user", "content": user_message}
-                        ],
-                        temperature=0.7,
-                        max_tokens=1500,
-                        stream=True,                    # ← This enables real-time streaming
-                    )
-
-                    for chunk in completion:
-                        if chunk.choices[0].delta.content:
-                            content = chunk.choices[0].delta.content
-                            yield f"data: {json.dumps({'content': content})}\n\n"
-
-                    # Send done signal
-                    yield "data: [DONE]\n\n"
-
-                except Exception as e:
-                    yield f"data: {json.dumps({'content': 'Sorry, an error occurred while processing your request.'})}\n\n"
-                    yield "data: [DONE]\n\n"
-
-            return StreamingHttpResponse(
-                stream_response(),
-                content_type='text/event-stream',
-                headers={
-                    'Cache-Control': 'no-cache',
-                    'X-Accel-Buffering': 'no'   # Important for streaming on some servers
-                }
-            )
-
-        except json.JSONDecodeError:
-            return StreamingHttpResponse(
-                "data: " + json.dumps({"content": "Invalid request format."}) + "\n\n",
-                content_type='text/event-stream'
-            )
-        except Exception as e:
-            return StreamingHttpResponse(
-                "data: " + json.dumps({"content": f"Server error: {str(e)}"}) + "\n\n",
-                content_type='text/event-stream'
-            )
-
-    return StreamingHttpResponse(
-        "data: " + json.dumps({"content": "Method not allowed."}) + "\n\n",
-        content_type='text/event-stream'
-    )
-
-def chatbot(request):
-    return render(request, 'askAI.html', {})
 
 
 from django.shortcuts import render

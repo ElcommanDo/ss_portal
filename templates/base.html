@@ -40,52 +40,7 @@
         }
         .hidden { opacity: 0; visibility: hidden; }
 
-        /* Floating AskAI Chat Button */
-        .floating-chat-btn {
-            position: fixed;
-            bottom: 30px;
-            right: 30px;
-            width: 65px;
-            height: 65px;
-            background: linear-gradient(135deg, #3b82f6, #1e40af);
-            color: white;
-            border: none;
-            border-radius: 50%;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-size: 28px;
-            box-shadow: 0 10px 25px rgba(59, 130, 246, 0.4);
-            z-index: 1050;
-            transition: all 0.3s ease;
-            animation: float 3s ease-in-out infinite;
-        }
 
-        .floating-chat-btn:hover {
-            transform: scale(1.15) rotate(12deg);
-            box-shadow: 0 15px 35px rgba(59, 130, 246, 0.5);
-        }
-
-        @keyframes float {
-            0%, 100% { transform: translateY(0); }
-            50% { transform: translateY(-12px); }
-        }
-
-        .floating-chat-btn .badge {
-            position: absolute;
-            top: -5px;
-            right: -5px;
-            background: #ef4444;
-            color: white;
-            font-size: 12px;
-            width: 22px;
-            height: 22px;
-            border-radius: 50%;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            animation: ping 2s infinite;
-        }
 
         @keyframes ping {
             75%, 100% {
@@ -200,12 +155,6 @@
 <main class="container pt-5 mt-4">
     {% block content %}{% endblock %}
 </main>
-
-<!-- ==================== FLOATING ASKAI CHAT BUTTON ==================== -->
-<a href="{% url 'chatbot' %}" class="floating-chat-btn" title="Ask AI Assistant">
-    <i class="fas fa-robot"></i>
-    <span class="badge">AI</span>
-</a>
 
 <!-- ==================== CHANGE PASSWORD MODAL ==================== -->
 <div class="modal fade" id="changePasswordModal" tabindex="-1" aria-labelledby="changePasswordModalLabel" aria-hidden="true">

@@ -84,14 +84,21 @@
     <div class="card-body p-4">
         <form method="post" id="timesheetForm" >
             {% csrf_token %}
+            {% if from_task %}
+            <input type="hidden" name="back_to_task" value="1">
+            <div class="alert alert-primary d-flex align-items-center gap-2 py-2 mb-3" style="border-radius: 12px;">
+                <i class="fas fa-link"></i>
+                <div class="small">Logging time on task <a href="{% url 'task_detail' from_task.id %}" class="fw-semibold">#{{ from_task.id }} {{ from_task.title|default:from_task.body|truncatechars:60 }}</a> — project, task and title are filled in. You'll go back to the task after saving.</div>
+            </div>
+            {% endif %}
             
             <div class="row">
                 <div class="col-md-6 mb-3">
                     <label for="id_project" class="form-label fw-bold">Project</label>
                     <select class="form-select" id="id_project" name="project" required>
-                        <option selected disabled value="">Select a Project</option>
+                        <option {% if not from_task.project %}selected{% endif %} disabled value="">Select a Project</option>
                         {% for project in projects %}
-                        <option value="{{ project.pk }}">{{ project.name }}</option>
+                        <option value="{{ project.pk }}" {% if from_task.project_id == project.pk %}selected{% endif %}>{{ project.name }}</option>
                         {% endfor %}
                     </select>
                 </div>
@@ -118,7 +125,7 @@
 
             <div class="mb-3">
                 <label for="id_title" class="form-label fw-bold">Title</label>
-                <input type="text" class="form-control" id="id_title" name="title" maxlength="200" placeholder="Short title for this entry (optional)">
+                <input type="text" class="form-control" id="id_title" name="title" maxlength="200" placeholder="Short title for this entry (optional)" value="{{ from_task.title|default:'' }}">
             </div>
 
             {% if my_open_tasks %}
@@ -127,7 +134,7 @@
                 <select class="form-select" id="id_task" name="task">
                     <option value="">Not linked to a specific task</option>
                     {% for t in my_open_tasks %}
-                    <option value="{{ t.pk }}">{{ t.title|default:t.body|truncatechars:60 }} — {{ t.get_status_display }}</option>
+                    <option value="{{ t.pk }}" data-project="{{ t.project_id|default:'' }}" data-title="{{ t.title }}" {% if from_task.pk == t.pk %}selected{% endif %}>{{ t.title|default:t.body|truncatechars:60 }} — {{ t.get_status_display }}</option>
                     {% endfor %}
                 </select>
                 <small class="text-muted">Choose this if the work you're logging is for one of your assigned tasks.</small>
@@ -223,6 +230,15 @@
 
 <script>
     document.addEventListener('DOMContentLoaded', function () {
+        // Picking a linked task fills in its project (and the title when empty).
+        const taskSel = document.getElementById('id_task'), projSel = document.getElementById('id_project'),
+              titleIn = document.getElementById('id_title');
+        if (taskSel) taskSel.addEventListener('change', function () {
+            const o = this.selectedOptions[0];
+            if (!o || !o.value) return;
+            if (o.dataset.project && projSel.querySelector(`option[value="${o.dataset.project}"]`)) projSel.value = o.dataset.project;
+            if (!titleIn.value.trim() && o.dataset.title) titleIn.value = o.dataset.title;
+        });
         const toggle = document.getElementById('is_scheduled_toggle');
         const timeContainer = document.getElementById('time_fields_container');
         const dateContainer = document.getElementById('date_field_container');

@@ -3,6 +3,7 @@ from django.contrib.auth.models import BaseUserManager,PermissionsMixin, Abstrac
 from django.conf import settings
 from django.core.validators import MinValueValidator, MaxValueValidator
 from decimal import Decimal
+from django.utils import timezone
 
 class CustomUserManager(BaseUserManager):
     def create_user(self, username, password=None, **extra_fields):
@@ -310,6 +311,32 @@ class Assignement(models.Model):
     def display_title(self):
         return self.title or (self.body[:60] if self.body else f"Task #{self.pk}")
 
+    # --- Timing: where the task stands against its planned finish (separate from the work status) ---
+    TIMING_LABELS = {'late': 'Late', 'in_time': 'In time', 'not_due': 'Not due'}
+
+    @property
+    def due_date(self):
+        if self.end_plan_date:
+            return self.end_plan_date
+        return timezone.localtime(self.deadline).date() if self.deadline else None
+
+    @property
+    def timing(self):
+        """'late' | 'in_time' | 'not_due', or None (cancelled / no planned finish)."""
+        due = self.due_date
+        if due is None or self.status == 'Cancelled':
+            return None
+        if self.status in ('Completed', 'Closed'):
+            finished = self.actual_end_date or (timezone.localtime(self.closed_at).date() if self.closed_at else None)
+            if finished is None:
+                return None
+            return 'late' if finished > due else 'in_time'
+        return 'late' if timezone.localdate() > due else 'not_due'
+
+    @property
+    def timing_label(self):
+        return self.TIMING_LABELS.get(self.timing, '')
+
 
 class TaskActivity(models.Model):
     """History log on a task: reopen feedback, reschedules, team routing."""
@@ -338,10 +365,18 @@ class TaskActivity(models.Model):
     old_value = models.CharField(max_length=100, blank=True, default='')
     new_value = models.CharField(max_length=100, blank=True, default='')
     created_at = models.DateTimeField(auto_now_add=True)
+    effective_at = models.DateTimeField(null=True, blank=True,
+                                        help_text="When a status change really happened, if entered later")
 
     class Meta:
         ordering = ['-created_at']
         verbose_name_plural = "Task Activities"
+
+    @property
+    def backdated(self):
+        """True when the change was recorded noticeably later than it happened."""
+        return bool(self.effective_at and self.created_at
+                    and (self.created_at - self.effective_at).total_seconds() > 300)
 
 
 class TaskComment(models.Model):

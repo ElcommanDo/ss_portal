@@ -1,5 +1,6 @@
 import json
 from datetime import date, datetime, time, timedelta
+from decimal import Decimal
 
 from django.core import mail
 from django.test import TestCase, override_settings
@@ -1351,3 +1352,85 @@ class TaskPageTests(TasksTestBase):
         page = self.client.get(reverse("task_detail", args=[c.id]))
         self.assertEqual(page.context["nav"]["position"], 3)
         self.assertIsNone(page.context["nav"]["next_url"])
+
+
+class TimingStatusDateTimesheetTests(TasksTestBase):
+    """Round 7: timing tag apart from the status, status date, log time from a task, no AI bot."""
+
+    def test_timing_is_separate_from_the_status(self):
+        past, future = date.today() - timedelta(days=2), date.today() + timedelta(days=2)
+        late_open = self.task(self.eng1, creator=self.lead, status="InProgress", title="late", end_plan_date=past)
+        self.assertEqual(late_open.timing, "late")
+        self.assertEqual(self.task(self.eng1, status="Pending", end_plan_date=future).timing, "not_due")
+        self.assertEqual(self.task(self.eng1, status="Completed", end_plan_date=past,
+                                   actual_end_date=past - timedelta(days=1)).timing, "in_time")
+        self.assertEqual(self.task(self.eng1, status="Closed", end_plan_date=past,
+                                   actual_end_date=past + timedelta(days=1)).timing, "late")
+        self.assertIsNone(self.task(self.eng1, status="Cancelled", end_plan_date=past).timing)
+        # The list shows the real status AND the tag (the tag no longer hides the status).
+        self.client.force_login(self.eng1)
+        page = self.client.get(reverse("missions_list")).content.decode()
+        row = page[page.index(f'#{late_open.id}</a>'):]
+        row = row[:row.index("</tr>")]
+        self.assertIn("In Progress", row)
+        self.assertIn("Late", row)
+        self.assertNotIn("OVERDUE", page)
+
+    def test_backdated_status_change_uses_the_real_date(self):
+        t = self.task(self.eng1, creator=self.lead, status="InProgress",
+                      end_plan_date=date.today() - timedelta(days=1))
+        Assignement.objects.filter(pk=t.pk).update(created_at=timezone.now() - timedelta(days=10))
+        when = timezone.localtime() - timedelta(days=2)
+        self.client.force_login(self.eng1)
+        self.client.post(reverse("task_set_status", args=[t.id]),
+                         {"status": "Completed", "status_at": when.strftime("%Y-%m-%dT%H:%M")})
+        t.refresh_from_db()
+        self.assertEqual(t.status, "Completed")
+        self.assertEqual(t.actual_end_date, when.date())        # not today
+        self.assertEqual(t.timing, "in_time")                    # finished before the planned finish
+        act = t.activities.get(kind="status")
+        self.assertTrue(act.backdated)
+        page = self.client.get(reverse("task_detail", args=[t.id]))
+        self.assertContains(page, "entered on")
+        self.assertContains(page, 'name="status_at"')
+
+    def test_status_date_cannot_be_future_or_before_creation(self):
+        t = self.task(self.eng1, creator=self.lead, status="Assigned")
+        self.client.force_login(self.eng1)
+        for when in [timezone.localtime() + timedelta(days=1), timezone.localtime() - timedelta(days=30)]:
+            self.client.post(reverse("task_set_status", args=[t.id]),
+                             {"status": "InProgress", "status_at": when.strftime("%Y-%m-%dT%H:%M")})
+            t.refresh_from_db()
+            self.assertEqual(t.status, "Assigned")
+        # Empty = now (old clients / mobile app keep working).
+        self.client.post(reverse("task_set_status", args=[t.id]), {"status": "InProgress"})
+        t.refresh_from_db()
+        self.assertEqual((t.status, t.actual_start_date), ("InProgress", date.today()))
+
+    def test_log_time_from_the_task_fills_the_form(self):
+        other = Project.objects.create(name="Private P", is_public=False, created_by=self.lead)
+        t = self.task(self.eng1, creator=self.lead, status="InProgress", title="Fix login", project=other)
+        self.client.force_login(self.eng1)
+        self.assertContains(self.client.get(reverse("task_detail", args=[t.id])),
+                            f'{reverse("add_timesheet")}?task={t.id}')
+        form = self.client.get(reverse("add_timesheet"), {"task": t.id})
+        self.assertContains(form, f'<option value="{other.id}" selected>', html=False)
+        self.assertContains(form, 'value="Fix login"')
+        self.assertRegex(form.content.decode(), rf'<option value="{t.id}"[^>]*selected')
+        r = self.client.post(reverse("add_timesheet"), {
+            "project": other.id, "task": t.id, "back_to_task": "1", "title": "Fix login",
+            "task_description": "work", "task_type": "Delivery", "activity_type": ActivityType.objects.first().pk,
+            "work_date_logged": date.today().isoformat(), "start_time": "09:00", "end_time": "10:30",
+        })
+        self.assertRedirects(r, reverse("task_detail", args=[t.id]), fetch_redirect_response=False)
+        self.assertEqual(TimesheetEntry.objects.get(task=t).hours, Decimal("1.5"))
+        # Someone else's task is not prefilled.
+        self.client.force_login(self.eng2)
+        self.assertNotContains(self.client.get(reverse("add_timesheet"), {"task": t.id}), "Logging time on task")
+
+    def test_ai_bot_is_gone(self):
+        from django.urls import NoReverseMatch
+        with self.assertRaises(NoReverseMatch):
+            reverse("chatbot")
+        self.client.force_login(self.eng1)
+        self.assertNotContains(self.client.get(reverse("missions_list")), "floating-chat-btn")
